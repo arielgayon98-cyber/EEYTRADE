@@ -164,7 +164,7 @@ def get_top_coins(exid, limit=200):
         TOP_CACHE[exid] = {"t": time.time(), "items": items}
         return items[:limit]
 
-# ---------------------------------------------------------------- 4H EMA2/EMA4 scanner
+# ---------------------------------------------------------------- multi-TF scanner
 SCAN_TFS = ("5m", "15m", "30m", "1h", "2h", "4h")
 SCAN_IDLE_SECONDS = 600
 SCANNERS = {}
@@ -178,21 +178,21 @@ def ema_series(vals, period):
     return out
 
 def classify(candles, tf_ms, now_ms=None):
-    """Confirmed EMA2/EMA4 crossover; no EMA20 price filter."""
+    """Confirmed EMA9/EMA26 crossover on closed candles."""
     now_ms = now_ms or int(time.time() * 1000)
-    if not candles or len(candles) < 8:
+    if not candles or len(candles) < 30:
         raise RuntimeError("Insufficient candles")
     forming = candles[-1] if candles[-1][0] + tf_ms > now_ms else None
     closed = candles[:-1] if forming else candles
-    if len(closed) < 6: raise RuntimeError("Insufficient closed candles")
+    if len(closed) < 28: raise RuntimeError("Insufficient closed candles")
     closes = [float(c[4]) for c in closed]
-    e2, e4 = ema_series(closes, 2), ema_series(closes, 4)
-    cross = 1 if e2[-2] <= e4[-2] and e2[-1] > e4[-1] else -1 if e2[-2] >= e4[-2] and e2[-1] < e4[-1] else 0
+    e9, e26 = ema_series(closes, 9), ema_series(closes, 26)
+    cross = 1 if e9[-2] <= e26[-2] and e9[-1] > e26[-1] else -1 if e9[-2] >= e26[-2] and e9[-1] < e26[-1] else 0
     buy, sell = cross == 1, cross == -1
-    status = "BULLISH" if buy else "BEARISH" if sell else "EMA2 ABOVE EMA4" if e2[-1] > e4[-1] else "EMA2 BELOW EMA4"
-    return {"status": status, "live": bool(buy or sell), "gapPct": round((e2[-1]-e4[-1])/e4[-1]*100,4) if e4[-1] else 0,
+    status = "BULLISH" if buy else "BEARISH" if sell else "EMA9 ABOVE EMA26" if e9[-1] > e26[-1] else "EMA9 BELOW EMA26"
+    return {"status": status, "live": bool(buy or sell), "gapPct": round((e9[-1]-e26[-1])/e26[-1]*100,4) if e26[-1] else 0,
             "barsSince": 0 if cross else None, "lastCross": "bull" if cross == 1 else "bear" if cross == -1 else None,
-            "ema2": e2[-1], "ema4": e4[-1], "price": closes[-1], "candleTs": int(closed[-1][0])}
+            "ema9": e9[-1], "ema26": e26[-1], "price": closes[-1], "candleTs": int(closed[-1][0])}
 
 def scanner_loop(exid, tf, st):
     try:
@@ -211,7 +211,7 @@ def scanner_loop(exid, tf, st):
                     break
                 try:
                     a = pe.analyze(exid, c["symbol"], full=False)  # same function the bot uses
-                    fresh = bool(a["dir"]) and time.time() * 1000 - a["m5Ts"] < 600_000
+                    fresh = bool(a["dir"]) and time.time() * 1000 - a["m5Ts"] < 1_800_000  # 2x 15m entry candle
                     st["rows"][c["symbol"]] = {"status": ("READY" if a["ready"] else "BLOCKED") if fresh else "WAIT",
                         "live": fresh and a["ready"], "dir": a["dir"] if fresh else 0, "type": a["type"],
                         "sl": a["sl"], "tp1": a["tp1"], "why": ", ".join(a["blockers"]), "candleTs": a["m5Ts"]}

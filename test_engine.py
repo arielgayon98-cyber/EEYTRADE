@@ -16,38 +16,16 @@ def candles(values):
     return [[i * 14_400_000, v, v, v, v, 1.0] for i, v in enumerate(values)]
 
 
-class PositionLockStrategyTests(unittest.TestCase):
-    def test_buy_requires_bullish_ema_cross_only(self):
-        values = [100] * 20 + [95, 90, 85, 80, 75, 72, 70, 80]
-        signal = pe.evaluate_closed_candles(candles(values), ema_series)
-        self.assertEqual(signal["cross"], 1)
-        self.assertTrue(signal["buy"])
-        self.assertFalse(signal["sell"])
-        self.assertTrue(signal["buy"])
-
-    def test_sell_exit_requires_bearish_ema_cross_only(self):
-        values = [100] * 20 + [105, 110, 115, 120, 125, 130, 135, 140, 126]
-        signal = pe.evaluate_closed_candles(candles(values), ema_series)
-        self.assertEqual(signal["cross"], -1)
-        self.assertTrue(signal["sell"])
-        self.assertFalse(signal["buy"])
-        self.assertTrue(signal["sell"])
-
-    def test_no_signal_without_fresh_ema_cross(self):
-        values = [100] * 20 + [105, 110, 115, 120, 125, 130, 135, 140, 126]
-        # Alter the last close to remain above EMA20 but with no fresh cross.
-        values[-1] = 139
-        signal = pe.evaluate_closed_candles(candles(values), ema_series)
-        self.assertEqual(signal["cross"], 0)
-        self.assertFalse(signal["buy"])
-        self.assertFalse(signal["sell"])
-
+class HybridStrategyTests(unittest.TestCase):
     def test_fixed_settings_ignore_legacy_gate_tp_and_multiple_positions(self):
         cur = pe._defaults()
         updated = pe.clean_settings({"gate": "strict", "max_positions": 5, "rr": 3, "lock": True,
                                      "exit_tf": "5m", "leverage": 3, "margin_pct": 10, "sl_pct": 1}, cur)
-        self.assertEqual(updated["gate"], "ema_2_4")
-        self.assertEqual(updated["max_positions"], 1)
+        self.assertEqual(updated["gate"], "ema_hybrid")
+        self.assertEqual(updated["max_positions"], 5)
+        self.assertEqual(updated["timeframe"], "15m")
+        with self.assertRaises(ValueError):
+            pe.clean_settings({"max_positions": 9, "leverage": 3, "margin_pct": 10, "sl_pct": 1}, cur)
         self.assertEqual(updated["rr"], 0)
         self.assertFalse(updated["lock"])
         self.assertEqual(updated["exit_tf"], "15m")
@@ -66,9 +44,15 @@ class PositionLockStrategyTests(unittest.TestCase):
 
     def test_long_and_short_crossover(self):
         import strategy
+        strategy.set_ema("9/26")
         for sign in (1, -1):
-            v = [100 - sign * i * 0.1 for i in range(40)] + [100 + sign * 2]
+            # decline/rise then reverse so EMA9 crosses EMA26 on the final closed bar
+            v = [100 - sign * i * 0.3 for i in range(60)]
+            for i in range(1, 30):
+                v.append(v[-1] + sign * 1.5)
+            v = v[:66]  # truncate at the cross bar
             hit = strategy.signal(candles(v), [1])
+            self.assertIsNotNone(hit, f"no cross for sign={sign}")
             self.assertEqual(hit[0], sign)
 
     def test_type2_needs_pullback_both_directions(self):
@@ -108,7 +92,6 @@ class PositionLockStrategyTests(unittest.TestCase):
         import strategy
         strategy.set_ema("9/26")
         self.assertEqual((strategy.FAST, strategy.SLOW), (9, 26))
-        strategy.set_ema("2/4")
 
     def test_ema_breakout_both_directions_and_is_default(self):
         import strategy
@@ -118,10 +101,10 @@ class PositionLockStrategyTests(unittest.TestCase):
             c.append([40, 100, max(100, 100 + sign * 2), min(100, 100 + sign * 2), 100 + sign * 2, 1])
             self.assertEqual(strategy.signal(c, [5])[:2], (sign, 5))
         self.assertIsNone(strategy.signal(c[:-1], [5]))
-        strategy.set_ema("2/4")
         self.assertEqual(pe._defaults()["types"], [2, 5])
-        self.assertEqual(pe._settings({"settings": {"types": [2, 4]}})["types"], [2, 5])
-        self.assertEqual(pe._settings({"settings": {"types": [2, 4], "preset": 2}})["types"], [2, 4])
+        self.assertEqual(pe._defaults()["timeframe"], "15m")
+        self.assertEqual(pe._settings({"settings": {"types": [2, 4]}})["types"], [2, 5])  # migrates preset < 3
+        self.assertEqual(pe._settings({"settings": {"types": [2, 4], "preset": 3}})["types"], [2, 4])  # user choice kept
 
     def test_manual_take_profit_closes_both_sides(self):
         for side, tp, mark in (("long", 105, 106), ("short", 95, 94)):
@@ -148,7 +131,6 @@ class PositionLockStrategyTests(unittest.TestCase):
             pe._exit_cross_cycle()
         finally:
             pe._fetch, pe.CTX["make_exchange"] = old
-            strategy.set_ema("2/4")
         self.assertEqual(pe._load()["positions"], [])
 
     def test_recommended_preset_is_accepted(self):
@@ -159,8 +141,12 @@ class PositionLockStrategyTests(unittest.TestCase):
 
     def test_scanner_status_matches_dashboard_filters(self):
         import server
-        bullish = server.classify(candles([100] * 20 + [95, 90, 85, 80, 75, 72, 70, 80]), 14_400_000,
-                                  now_ms=(len([100] * 20 + [95, 90, 85, 80, 75, 72, 70, 80]) * 14_400_000))
+        vals = [100 - i * 0.3 for i in range(60)]
+        for i in range(1, 30):
+            vals.append(vals[-1] + 1.5)
+        vals = vals[:66]  # cross on final closed bar
+        bullish = server.classify(candles(vals), 14_400_000,
+                                  now_ms=(len(vals) * 14_400_000))
         self.assertEqual(bullish["status"], "BULLISH")
         self.assertTrue(bullish["live"])
 

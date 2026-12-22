@@ -1,9 +1,9 @@
-"""EMA2/4 entries (5 types), long+short, closed candles only. Candle = [ts,o,h,l,c,v]."""
+"""EMA hybrid entries (5 types), long+short, closed candles only. Candle = [ts,o,h,l,c,v]."""
 NAMES = {1: "Crossover", 2: "Pullback & Bounce", 3: "Liquidity Sweep", 4: "Breakout & Retest", 5: "EMA Breakout"}
 
 
-PERIODS = {"2/4": (2, 4), "9/15": (9, 15), "9/26": (9, 26)}
-FAST, SLOW = 2, 4
+PERIODS = {"9/15": (9, 15), "9/26": (9, 26)}
+FAST, SLOW = 9, 26
 
 
 def set_ema(name):
