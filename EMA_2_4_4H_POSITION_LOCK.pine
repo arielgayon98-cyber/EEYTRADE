@@ -1,0 +1,42 @@
+//@version=6
+strategy("EEYCASCADE — EMA 2/4 Position Lock (5M–4H)", overlay=true, pyramiding=0, process_orders_on_close=true, initial_capital=10000)
+
+signalTf = input.timeframe("240", "Master Signal Timeframe", options=["5", "15", "30", "60", "120", "240"])
+useEmergencySL = input.bool(true, "Enable emergency stop loss")
+slPercent = input.float(1.0, "Emergency stop loss (%)", minval=0.1, maxval=20.0, step=0.1)
+
+// Previous fully closed master-timeframe candle only. lookahead_on is safe here
+// because every returned signal/value is offset by one master candle.
+[buyConfirmed, sellConfirmed, masterEma2, masterEma4] = request.security(syminfo.tickerid, signalTf,
+     [ta.crossover(ta.ema(close, 2), ta.ema(close, 4))[1],
+      ta.crossunder(ta.ema(close, 2), ta.ema(close, 4))[1],
+      ta.ema(close, 2)[1], ta.ema(close, 4)[1]],
+     gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+
+newMasterBar = timeframe.change(signalTf)
+var float entryPrice = na
+var int lastSignalTime = na
+masterCloseTime = request.security(syminfo.tickerid, signalTf, time_close[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+
+buySignal = newMasterBar and buyConfirmed and strategy.position_size == 0 and masterCloseTime != lastSignalTime
+sellExitSignal = newMasterBar and sellConfirmed and strategy.position_size > 0 and masterCloseTime != lastSignalTime
+
+if buySignal
+    strategy.entry("LONG", strategy.long)
+    entryPrice := close
+    lastSignalTime := masterCloseTime
+    alert("BUY ENTRY · EMA2 crossed above EMA4 · " + signalTf, alert.freq_once_per_bar)
+
+if strategy.position_size > 0 and useEmergencySL and not na(entryPrice)
+    strategy.exit("EMERGENCY SL", from_entry="LONG", stop=entryPrice * (1.0 - slPercent / 100.0))
+
+if sellExitSignal
+    strategy.close("LONG", comment="EMA2/EMA4 REVERSE EXIT")
+    entryPrice := na
+    lastSignalTime := masterCloseTime
+    alert("SELL EXIT · EMA2 crossed below EMA4 · " + signalTf, alert.freq_once_per_bar)
+
+plot(masterEma2, "Master EMA 2", color=color.new(color.aqua, 0), linewidth=2)
+plot(masterEma4, "Master EMA 4", color=color.new(color.orange, 0), linewidth=2)
+plotshape(buySignal, title="BUY ENTRY", style=shape.labelup, location=location.belowbar, color=color.lime, text="BUY", textcolor=color.black, size=size.tiny)
+plotshape(sellExitSignal, title="SELL EXIT", style=shape.labeldown, location=location.abovebar, color=color.red, text="EXIT", textcolor=color.white, size=size.tiny)

@@ -1,0 +1,47 @@
+//@version=6
+strategy("EMA 2-4-20 Position Lock Strategy", overlay=true, pyramiding=0, process_orders_on_close=true, initial_capital=10000)
+
+if barstate.isfirst and timeframe.period != "30"
+    runtime.error("EMA 2-4-20 Position Lock Strategy must run on the 30-minute chart.")
+
+ema2 = ta.ema(close, 2)
+ema4 = ta.ema(close, 4)
+ema20 = ta.ema(close, 20)
+
+useEmergencySL = input.bool(true, "Enable emergency stop loss")
+slPercent = input.float(1.0, "Emergency stop loss (%)", minval=0.1, maxval=20.0, step=0.1)
+
+var bool longLocked = false
+var float entryPrice = na
+var int lastSignalBar = na
+
+buySignal = barstate.isconfirmed and close < ema20 and ta.crossover(ema2, ema4) and strategy.position_size == 0 and not longLocked and bar_index != lastSignalBar
+sellExitSignal = barstate.isconfirmed and close > ema20 and ta.crossunder(ema2, ema4) and strategy.position_size > 0 and longLocked and bar_index != lastSignalBar
+
+if buySignal
+    strategy.entry("LONG", strategy.long)
+    longLocked := true
+    entryPrice := close
+    lastSignalBar := bar_index
+    alert("BUY ENTRY · 30M EMA2 crossed above EMA4 · price below EMA20", alert.freq_once_per_bar_close)
+
+if longLocked and strategy.position_size > 0 and useEmergencySL and not na(entryPrice)
+    strategy.exit("EMERGENCY SL", from_entry="LONG", stop=entryPrice * (1.0 - slPercent / 100.0))
+
+if sellExitSignal
+    strategy.close("LONG", comment="VALID SELL EXIT")
+    longLocked := false
+    entryPrice := na
+    lastSignalBar := bar_index
+    alert("SELL EXIT · 30M EMA2 crossed below EMA4 · price above EMA20", alert.freq_once_per_bar_close)
+
+// Release the lock only after the separate emergency stop has closed the long.
+if longLocked and strategy.position_size == 0 and strategy.position_size[1] > 0 and not sellExitSignal
+    longLocked := false
+    entryPrice := na
+
+plot(ema2, "EMA 2", color=color.yellow, linewidth=2)
+plot(ema4, "EMA 4", color=color.blue, linewidth=2)
+plot(ema20, "EMA 20", color=color.red, linewidth=2)
+plotshape(buySignal, title="BUY ENTRY", style=shape.arrowup, location=location.belowbar, color=color.green, size=size.small, text="BUY")
+plotshape(sellExitSignal, title="SELL EXIT", style=shape.arrowdown, location=location.abovebar, color=color.red, size=size.small, text="SELL")
