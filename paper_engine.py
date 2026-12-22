@@ -1,6 +1,6 @@
 """EEYCASCADE paper account + hybrid EMA9/26 1H/5M/15M long/short bot.
 
-Entry: closed 15M Type 2/5 setups filtered by 1H trend + 15M EMA alignment + ADX.
+Entry: closed entry-TF Type 2/5 setups filtered by higher-TF trend + entry-TF EMA alignment + ADX.
 Exit: confirmed closed 15M EMA9/26 crossover against the position.
 Emergency SL is independent. One bot position at a time."""
 import csv
@@ -36,10 +36,14 @@ START = float(os.getenv("PAPER_START_BALANCE", "1000"))
 FEE = float(os.getenv("FEE_RATE", "0.0006"))
 POLL = max(2, int(os.getenv("BOT_POLL_SECONDS", "5")))
 EVAL_PER_CYCLE = int(os.getenv("BOT_EVAL_PER_CYCLE", "12"))
-TF_MS = {"5m":300_000,"15m":900_000,"30m":1_800_000,"1h":3_600_000,"2h":7_200_000,"4h":14_400_000}
+TF_MS = {"5m":300_000,"15m":900_000,"30m":1_800_000,"1h":3_600_000,"2h":7_200_000,
+         "4h":14_400_000,"12h":43_200_000,"1d":86_400_000}
 TIMEFRAMES = tuple(TF_MS)
+ENTRY_TFS = ("15m", "1h", "4h", "12h")
+# Higher-TF trend filter for each entry timeframe (more accurate, less noise)
+TREND_TF = {"15m": "1h", "1h": "4h", "4h": "12h", "12h": "1d"}
 GATES = {"ema_hybrid": TIMEFRAMES}
-GATE_TEXT = {"ema_hybrid": "1H EMA9/26 trend · 15M EMA breakout + pullback · 15M EMA9/26 exit · ADX14"}
+GATE_TEXT = {"ema_hybrid": "Higher-TF EMA9/26 trend · entry TF pullback/breakout · same-TF exit · ADX14"}
 
 CTX = {}          # injected by server.attach(): make_exchange, get_top_coins, ensure_scanner, classify, ema_series
 MARKS = {}        # (exchange, symbol) -> last price seen by the engine
@@ -136,17 +140,23 @@ def _defaults():
             "gate": "ema_hybrid", "leverage": int(os.getenv("BOT_LEVERAGE", "3")),
             "margin_pct": float(os.getenv("BOT_MARGIN_PCT", "10")), "max_positions": 1,
             "sl_pct": float(os.getenv("BOT_SL_PCT", "0.8")), "rr": 0.0,
-            "lock": False, "lock_at": 0.6, "exit15": True, "exit_tf": "15m", "timeframe": "15m", "types": [2, 5], "preset": 3, "f15": True, "min_rr": 1.0, "tp1": False, "ema": "9/26", "adx": True, "adx_live": False}
+            "lock": False, "lock_at": 0.6, "exit15": True, "exit_tf": "15m", "timeframe": "15m", "types": [2, 5], "preset": 4, "f15": True, "min_rr": 1.0, "tp1": False, "ema": "9/26", "adx": True, "adx_live": False}
 
 def _settings(d):
     s = _defaults()
     saved = d.get("settings") or {}
     s.update(saved)
-    if saved and saved.get("preset", 0) < 3:  # migrate to 15M entry + pullback/breakout preset
-        s.update(types=[2, 5], timeframe="15m", preset=3)
-    # Enforce fixed strategy pieces; max_positions (1-5) and types stay user-configurable.
-    s.update({"gate": "ema_hybrid", "rr": 0.0, "lock": False, "exit15": True, "exit_tf": "15m",
-              "timeframe": "15m", "f15": True, "adx_live": False, "ema": "9/26"})
+    if saved and saved.get("preset", 0) < 4:  # migrate to selectable entry TF preset
+        if s.get("timeframe") not in ENTRY_TFS:
+            s["timeframe"] = "15m"
+        s.update(types=s.get("types") or [2, 5], preset=4)
+        if not s.get("types"):
+            s["types"] = [2, 5]
+    # Enforce fixed strategy pieces; timeframe + max_positions + types are user-configurable.
+    entry = s.get("timeframe") if s.get("timeframe") in ENTRY_TFS else "15m"
+    s.update({"gate": "ema_hybrid", "rr": 0.0, "lock": False, "exit15": True,
+              "timeframe": entry, "exit_tf": entry, "f15": True, "adx_live": False, "ema": "9/26",
+              "trend_tf": TREND_TF[entry]})
     try:
         s["max_positions"] = max(1, min(5, int(s.get("max_positions", 1))))
     except (TypeError, ValueError):
@@ -156,7 +166,7 @@ def _settings(d):
 def clean_settings(patch, cur):
     s = dict(cur)
     for k, v in (patch or {}).items():
-        if k in ("mode", "exchange", "leverage", "margin_pct", "sl_pct", "types", "f15", "min_rr", "tp1", "ema", "adx", "adx_live", "max_positions"):
+        if k in ("mode", "exchange", "leverage", "margin_pct", "sl_pct", "types", "f15", "min_rr", "tp1", "ema", "adx", "adx_live", "max_positions", "timeframe"):
             s[k] = v
     try:
         s["mode"] = str(s["mode"]).lower()
@@ -171,10 +181,14 @@ def clean_settings(patch, cur):
         s["adx"] = bool(s["adx"])
         s["adx_live"] = bool(s["adx_live"])
         s["max_positions"] = int(float(s.get("max_positions", 1)))
+        s["timeframe"] = str(s.get("timeframe", "15m")).lower()
     except (TypeError, ValueError):
         raise ValueError("Invalid number in bot settings")
-    s.update({"gate": "ema_hybrid", "rr": 0.0, "lock": False, "exit15": True, "exit_tf": "15m",
-              "timeframe": "15m", "f15": True, "adx_live": False, "ema": "9/26"})
+    if s["timeframe"] not in ENTRY_TFS:
+        raise ValueError("Entry TF must be 15m, 1h, 4h, or 12h")
+    s.update({"gate": "ema_hybrid", "rr": 0.0, "lock": False, "exit15": True,
+              "exit_tf": s["timeframe"], "f15": True, "adx_live": False, "ema": "9/26",
+              "trend_tf": TREND_TF[s["timeframe"]]})
     if s["ema"] not in strategy.PERIODS: raise ValueError("EMA must be 9/15 or 9/26")
     if not s["types"]: raise ValueError("Pumili ng kahit isang entry type")
     if not 0 <= s["min_rr"] <= 10: raise ValueError("Min R:R must be 0-10")
@@ -339,32 +353,27 @@ def _split(raw, tf):
 
 
 def analyze(exid, sym, gate=None, full=True, timeframe=None, cfg=None):
-    """15m closed-candle entry + 1H trend filter + ADX + 1D support/resistance."""
+    """Entry-TF pullback/breakout + higher-TF trend filter + ADX + daily S/R."""
     s = cfg or _settings(_load())
     strategy.set_ema(s["ema"])
-    entry_tf = s.get("timeframe") or "15m"
-    if entry_tf not in TF_MS:
-        entry_tf = "15m"
+    entry_tf = s.get("timeframe") if s.get("timeframe") in ENTRY_TFS else "15m"
+    trend_tf = TREND_TF[entry_tf]
     ex = CTX["make_exchange"](exid, tag="bot")
     c_entry, _ = _split(_fetch(ex, sym, entry_tf, 120), entry_tf)
     price, ts = float(c_entry[-1][4]), int(c_entry[-1][0])
     hit = strategy.signal(c_entry, s["types"])
-    out = {"symbol": sym, "exchange": exid, "price": price, "m5Ts": ts, "entryTf": entry_tf, "dir": 0, "ready": False,
+    out = {"symbol": sym, "exchange": exid, "price": price, "m5Ts": ts, "entryTf": entry_tf,
+           "trendTf": trend_tf, "exitTf": entry_tf, "dir": 0, "ready": False,
            "type": None, "sl": None, "tp1": None, "rr": None, "res": None, "sup": None, "d15": 0, "d1h": 0,
            "reasons": [], "blockers": [], "verdict": "WAIT"}
     if not hit and not full:
         return out
-    # Reuse entry candles when entry TF is already 15m; otherwise fetch 15m for ADX/direction.
-    if entry_tf == "15m":
-        c15 = c_entry
-    else:
-        c15, _ = _split(_fetch(ex, sym, "15m", 120), "15m")
-    c1h, _ = _split(_fetch(ex, sym, "1h", 100), "1h")
+    # Confirmation + ADX on entry TF; trend filter on the higher TF.
+    c_trend, _ = _split(_fetch(ex, sym, trend_tf, 120), trend_tf)
     daily, _ = _daily(ex, sym)
-    out["d15"] = strategy.cross_state(c15)[0]
-    out["d1h"] = strategy.cross_state(c1h)[0]
-    # Closed 15m ADX(14) — trend strength gate, avoids chop entries.
-    out["adx"] = strategy.adx(c15, 14)
+    out["d15"] = strategy.cross_state(c_entry)[0]   # entry-TF EMA direction (confirmation)
+    out["d1h"] = strategy.cross_state(c_trend)[0]  # higher-TF trend filter
+    out["adx"] = strategy.adx(c_entry, 14)
     out["res"], out["sup"] = strategy.daily_levels(daily, price)
     if not hit:
         out["blockers"] = [f"Walang {entry_tf} setup"]
@@ -376,8 +385,8 @@ def analyze(exid, sym, gate=None, full=True, timeframe=None, cfg=None):
     rr = (tp - price) * d / risk if tp and risk > 0 else None
     why = []
     if s["adx"] and out["adx"] < 20: why.append("sideways (ADX < 20)")
-    if out["d1h"] != d: why.append("1H EMA trend hindi align")
-    if out["d15"] != d: why.append("15m EMA confirmation hindi align")
+    if out["d1h"] != d: why.append(f"{trend_tf} EMA trend hindi align")
+    if out["d15"] != d: why.append(f"{entry_tf} EMA confirmation hindi align")
     if risk <= 0 or risk / price * 100 > s["sl_pct"]: why.append("stop lampas sa max SL")
     if rr is None: why.append("walang daily level")
     elif rr < s["min_rr"]: why.append("masyadong malapit ang daily S/R")
@@ -493,26 +502,28 @@ def _entry_cycle(s):
     BOT.update(live=0, scanned=evaluated, total=evaluated, evaluated=evaluated, opened=opened, blocks=blocks, state="holding" if opened else "scanning")
 
 def _exit_cross_cycle():
-    """Close on a closed 15m EMA cross against the position."""
+    """Close on a closed entry-TF EMA cross against the position."""
     with LOCK:
         cand = [p for p in _load()["positions"] if p.get("source") == "bot"]
-    name = _settings(_load())["ema"]
+    s = _settings(_load())
+    name = s["ema"]
+    exit_tf = s.get("exit_tf") if s.get("exit_tf") in TF_MS else (s.get("timeframe") if s.get("timeframe") in ENTRY_TFS else "15m")
     strategy.set_ema(name)
     for pos in cand:
         try:
             ex = CTX["make_exchange"](pos["exchange"], tag="bot")
-            c15, _ = _split(_fetch(ex, pos["symbol"], "15m", 60), "15m")
+            c_exit, _ = _split(_fetch(ex, pos["symbol"], exit_tf, 60), exit_tf)
         except Exception:
             continue
-        trend = strategy.cross_state(c15)[0]  # entry requires 15m aligned, so "against" means it has crossed
-        if trend != -_dir(pos["side"]) or c15[-1][0] + TF_MS["15m"] <= pos["openedAt"]:
+        trend = strategy.cross_state(c_exit)[0]
+        if trend != -_dir(pos["side"]) or c_exit[-1][0] + TF_MS[exit_tf] <= pos["openedAt"]:
             continue
         with LOCK:
             d = _load()
             live = next((p for p in d["positions"] if p["id"] == pos["id"]), None)
             if live:
-                px = MARKS.get((live["exchange"], live["symbol"])) or float(c15[-1][4])
-                _close(d, live, px, f"15m EMA {name} cross laban sa posisyon")
+                px = MARKS.get((live["exchange"], live["symbol"])) or float(c_exit[-1][4])
+                _close(d, live, px, f"{exit_tf} EMA {name} cross laban sa posisyon")
                 _save(d)
 
 

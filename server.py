@@ -211,7 +211,7 @@ def scanner_loop(exid, tf, st):
                     break
                 try:
                     a = pe.analyze(exid, c["symbol"], full=False)  # same function the bot uses
-                    fresh = bool(a["dir"]) and time.time() * 1000 - a["m5Ts"] < 1_800_000  # 2x 15m entry candle
+                    fresh = bool(a["dir"]) and time.time() * 1000 - a["m5Ts"] < max(1_800_000, (pe.TF_MS.get(a.get("entryTf") or "15m", 900_000) * 2))
                     st["rows"][c["symbol"]] = {"status": ("READY" if a["ready"] else "BLOCKED") if fresh else "WAIT",
                         "live": fresh and a["ready"], "dir": a["dir"] if fresh else 0, "type": a["type"],
                         "sl": a["sl"], "tp1": a["tp1"], "why": ", ".join(a["blockers"]), "candleTs": a["m5Ts"]}

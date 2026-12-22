@@ -3,24 +3,27 @@
 The dashboard paper bot uses a multi-timeframe EMA 9/26 hybrid strategy. Keep it in PAPER mode while validating.
 
 ## Active dashboard strategy
-- **1H trend filter:** EMA9 above EMA26 permits LONG setups; EMA9 below EMA26 permits SHORT setups.
-- **15M entry:** closed-candle Type 5 EMA 9/26 Breakout or Type 2 Pullback & Bounce setup. Both directions are supported.
-- **15M confirmation:** EMA9/26 direction must agree with the proposed trade before entry.
-- **Chop filter:** ADX(14) calculated from closed 15M candles; when enabled, values below 20 block entries.
-- **Exit:** close the open bot position only after a confirmed, closed 15M EMA9/26 crossover against it.
-- **Protection:** emergency stop-loss remains independent. TP1 is off in the recommended preset.
-- **Positions:** configurable max open positions (1–5). Default 1.
-- **Entry quality:** the daily support/resistance distance and minimum R:R filter still apply.
+- **Entry timeframe (selectable):** 15m · 1h · 4h · 12h — closed-candle Type 2 Pullback & Bounce or Type 5 EMA Breakout.
+- **Trend filter (auto-scaled higher):**
+  - 15m entry → **1H** trend
+  - 1h entry → **4H** trend
+  - 4h entry → **12H** trend
+  - 12h entry → **1D** trend
+- **Confirmation:** entry-TF EMA9/26 direction must agree with the trade.
+- **Chop filter:** ADX(14) on entry-TF candles; below 20 blocks entries when enabled.
+- **Exit:** confirmed closed EMA9/26 crossover **on the same TF as entry**.
+- **Protection:** emergency stop-loss remains independent. TP1 off in recommended preset.
+- **Positions:** max open positions 1–5 (default 1).
+- **Entry quality:** daily S/R distance + minimum R:R filter.
 
 ## Recommended starting preset
 - EMA: 9/26
-- Entry timeframe: 15M
+- Entry timeframe: 15m (try 1h/4h for fewer, cleaner signals)
 - Entry types: Type 2 (Pullback) and Type 5 (EMA Breakout)
 - ADX(14): ON, threshold 20
-- 15M alignment: required
 - TP1: OFF
-- Max positions: 1 (raise up to 5 if you want more concurrent trades)
-- Leverage: 3x (testing suggestion, not a guarantee of safety)
+- Max positions: 1 (up to 5)
+- Leverage: 3x (testing only)
 - Margin per trade: 10% equity
 - Emergency stop: 0.8% price
 - Minimum R:R to daily S/R: 1.0

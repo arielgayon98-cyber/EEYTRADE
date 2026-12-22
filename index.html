@@ -568,7 +568,7 @@ html.eey .ipanel,html.eey .aiover{background:#fffffff5;border-color:#e3e6ee;box-
   <svg class="eey-cex-watermark" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g transform="translate(64 64) rotate(45)"><rect x="-34" y="-34" width="68" height="68" rx="10" fill="none" stroke="#19E0AA" stroke-width="8"/><rect x="-15" y="-15" width="13" height="13" rx="3" fill="#19E0AA"/><rect x="2" y="-15" width="13" height="13" rx="3" fill="#FFFFFF"/><rect x="-15" y="2" width="13" height="13" rx="3" fill="#FFFFFF"/><rect x="2" y="2" width="13" height="13" rx="3" fill="#0AA56A"/></g></svg>
   <div class="eey-cex-toprow">
    <span class="eey-vault-tag"><i></i>EEYTRADE · FUTURES VAULT</span>
-   <span class="eey-strategy-pill" id="home-style-badge">1H TREND · 15M ENTRY · 15M EXIT</span>
+   <span class="eey-strategy-pill" id="home-style-badge">HIGHER-TF TREND · ENTRY TF SETUP · SAME-TF EXIT</span>
   </div>
   <div class="lbl" id="eqlabel">Total paper equity (USDT)</div>
   <div class="big" id="equity">$1,000.00</div>
@@ -628,7 +628,7 @@ html.eey .ipanel,html.eey .aiover{background:#fffffff5;border-color:#e3e6ee;box-
  </div>
  <div class="cex-exec-banner" id="cex-exec-banner"><span>✋ MANUAL MODE · Bot entries paused</span><button type="button" class="chip" id="cex-resume-bot" style="height:24px;font-size:11px">Resume Bot</button></div>
  <div class="chartwrap"><div class="legend" id="legend"></div><div id="tbeschart"></div><div class="charterr" id="charterr"></div><div class="ctools"><button id="cz-out" aria-label="Zoom out">−</button><button id="cz-in" aria-label="Zoom in">+</button><button id="cz-reset" aria-label="Reset zoom">⟲</button><button id="cfull" aria-label="Full view">⤢</button></div></div>
- <div class="help" style="margin:6px 2px 0">EMA 9 / EMA 26 · dashed lines are daily resistance / support · 15M entry (pullback/breakout), 1H trend, 15M exit.</div>
+ <div class="help" style="margin:6px 2px 0">EMA 9 / EMA 26 · dashed lines are daily resistance / support · entry TF = pullback/breakout · higher TF = trend filter · exit = entry TF.</div>
  <div class="ts-backdrop" id="ts-backdrop"></div>
  <section class="card tpanel" id="tradepanel">
   <div class="tphead"><div><h2>Trade <span id="tp-sym">BTC/USDT</span></h2><small id="tp-mode"></small></div><div><div class="tpprice" id="tp-price">-</div><small class="muted" id="tp-avail" style="display:block;text-align:right;margin-top:2px"></small></div><button type="button" id="tp-close" aria-label="Close">✕</button></div>
@@ -684,10 +684,18 @@ html.eey .ipanel,html.eey .aiover{background:#fffffff5;border-color:#e3e6ee;box-
   <div class="tplab">Margin per trade (% equity)</div><input class="input" id="bmar" inputmode="decimal">
   <div class="tplab">Max stop loss (% price)</div><input class="input" id="bsl" inputmode="decimal">
   <div class="tplab">Minimum R:R to daily S/R</div><input class="input" id="brr" inputmode="decimal">
+  <div class="tplab">Entry timeframe (pullback / breakout)</div>
+  <select class="select" id="btf" style="width:100%">
+    <option value="15m">15 minutes</option>
+    <option value="1h">1 hour</option>
+    <option value="4h">4 hours</option>
+    <option value="12h">12 hours</option>
+  </select>
+  <p class="help" id="btf-hint" style="margin:6px 0 10px">Trend filter scales up: 15m→1H · 1H→4H · 4H→12H · 12H→1D. Exit = same as entry TF.</p>
   <div class="tplab">Max open positions (1–5)</div><input class="input" id="bmax" inputmode="numeric" min="1" max="5">
   <button class="btn ghost" id="brec" style="width:100%;margin-top:12px">⭐ Use recommended settings</button>
   <button class="btn" id="bsave" style="width:100%;margin-top:12px">Save bot settings</button>
-  <p class="help">★ Recommended. 1H trend filter · 15M pullback/breakout entry · 15M EMA exit · ADX chop filter · max 1–5 positions.</p>
+  <p class="help">★ Recommended. Choose entry TF (15m/1H/4H/12H). Trend filter auto-scales higher. Exit = entry TF. ADX chop filter. Max 1–5 positions.</p>
  </section>
  <div class="grouphead"><span>Records</span></div>
  <section class="card"><a class="btn" style="display:block;text-align:center;text-decoration:none" href="/api/records.csv" download>Download trades (CSV)</a>
@@ -769,7 +777,7 @@ function renderTrades(){
  let h,sub;$('sigbar').style.display=tradeSub==='signals'?'flex':'none';
  if(tradeSub==='positions'){const L=positions();sub=L?`${L.length} open ${acct} position${L.length===1?'':'s'}`:'Positions unavailable';h=L?(L.length?L.map(posCard).join(''):'<div class="empty">No open positions.</div>'):`<div class="empty">${esc(liveErr||'Loading…')}</div>`}
  else if(tradeSub==='signals'){const all=(scan?scan.items:[]).filter(x=>x.dir),pick={all:x=>true,ready:x=>x.status==='READY',long:x=>x.dir===1,short:x=>x.dir===-1},L=all.filter(pick[sigFilter]).sort((a,b)=>b.live-a.live);
-  $('sigbar').innerHTML=[['all','All'],['ready','Ready'],['long','Long'],['short','Short']].map(([k,n])=>`<button class="chip ${sigFilter===k?'on':''}" data-sig="${k}">${n} ${all.filter(pick[k]).length}</button>`).join('');sub=scan?`Scanner ${scan.done}/${scan.total} · 15M setups, same checks as the bot`:'Starting scanner…';
+  $('sigbar').innerHTML=[['all','All'],['ready','Ready'],['long','Long'],['short','Short']].map(([k,n])=>`<button class="chip ${sigFilter===k?'on':''}" data-sig="${k}">${n} ${all.filter(pick[k]).length}</button>`).join('');sub=scan?`Scanner ${scan.done}/${scan.total} · entry-TF setups, same checks as the bot`:'Starting scanner…';
   h=L.length?L.map(x=>`<div class="pcard" data-sym="${esc(x.symbol)}"><div class="phead">${coinIcon(x.symbol)}<div class="grow"><div class="rname">${esc(x.base)}/USDT ${sideBadge(x.dir===1?'LONG':'SHORT')}</div><div class="rsub">${esc(TYPE[x.type])} · ${num(x.last)}</div></div><span class="badge ${x.status==='READY'?'taken':'close'}">${esc(x.status)}</span></div><div class="pgrid"><div><label>Stop loss</label><b class="red">${num(x.sl)}</b></div><div><label>Daily S/R</label><b class="green">${num(x.tp1)}</b></div></div>${x.why?`<div class="rsub" style="margin-top:8px;white-space:normal">${esc(x.why)}</div>`:''}</div>`).join(''):`<div class="empty">${scan&&scan.error?esc(scan.error):'No fresh setups right now.'}</div>`}
  else if(tradeSub==='history'){const L=paper?paper.trades:[];sub='Last paper trades';h=L.length?L.map(historyCard).join(''):'<div class="empty">No trades yet</div>'}
  else{sub='Bot log';h=logRows(bot?bot.log:[])}
@@ -805,18 +813,21 @@ function renderLive(){
 function renderBot(){
  if(!bot)return;renderLive();const s=bot.settings,st=bot.status,sr=(a,b)=>`<div class="srow"><span>${a}</span><b>${b}</b></div>`;
  const blocks=Object.entries(st.blocks||{}).map(([k,v])=>`${k} ×${v}`).join(' · ');
- set('home-style-badge','1H TREND · 15M ENTRY · 15M EXIT');
- $('botsummary').innerHTML=sr('Strategy',`EMA ${esc(s.ema)} Hybrid · 15M entry · ${s.types.map(t=>TYPE[t]).join(' + ')}`)+sr('Mode',s.mode==='bot'?'Bot Auto':'Manual')+sr('Positions',`Max ${s.max_positions||1}`)+sr('Position exit','Confirmed 15M EMA9/26 cross')+sr('Risk',`${s.leverage}x · ${s.margin_pct}% · SL ${s.sl_pct}%`)+sr('Scanner',st.error?`<span class="red">${esc(st.error)}</span>`:`${esc(st.state)} · cycle ${st.cycle}`)+(blocks?sr('Blocked',esc(blocks)):'');
+ set('home-style-badge','HIGHER-TF TREND · ENTRY TF SETUP · SAME-TF EXIT');
+ const etf=(s.timeframe||'15m').toUpperCase(),ttf=(s.trend_tf||{ '15m':'1h','1h':'4h','4h':'12h','12h':'1d'}[s.timeframe]||'1h').toUpperCase();
+ set('home-style-badge',`${ttf} TREND · ${etf} ENTRY · ${etf} EXIT`);
+ $('botsummary').innerHTML=sr('Strategy',`EMA ${esc(s.ema)} Hybrid · ${etf} entry · ${s.types.map(t=>TYPE[t]).join(' + ')}`)+sr('Trend filter',ttf)+sr('Mode',s.mode==='bot'?'Bot Auto':'Manual')+sr('Positions',`Max ${s.max_positions||1}`)+sr('Position exit',`Confirmed ${etf} EMA cross`)+sr('Risk',`${s.leverage}x · ${s.margin_pct}% · SL ${s.sl_pct}%`)+sr('Scanner',st.error?`<span class="red">${esc(st.error)}</span>`:`${esc(st.state)} · cycle ${st.cycle}`)+(blocks?sr('Blocked',esc(blocks)):'');
  document.querySelectorAll('#cex-exec-mode button').forEach(b=>b.classList.toggle('active',b.dataset.exec===s.mode));
  $('cex-exec-banner').classList.toggle('show',s.mode==='manual');
- if(!formDirty){document.querySelectorAll('.btype').forEach(x=>x.checked=s.types.includes(+x.value));$('badx').checked=!!s.adx;$('btp1').checked=!!s.tp1;$('blev').value=s.leverage;$('bmar').value=s.margin_pct;$('bsl').value=s.sl_pct;$('brr').value=s.min_rr;if($('bmax'))$('bmax').value=s.max_positions||1}
+ if(!formDirty){document.querySelectorAll('.btype').forEach(x=>x.checked=s.types.includes(+x.value));$('badx').checked=!!s.adx;$('btp1').checked=!!s.tp1;$('blev').value=s.leverage;$('bmar').value=s.margin_pct;$('bsl').value=s.sl_pct;$('brr').value=s.min_rr;if($('bmax'))$('bmax').value=s.max_positions||1;if($('btf'))$('btf').value=s.timeframe||'15m'}
  if(lev==null)setLev(s.leverage,false)}
 function renderCascade(){
  const a=casc;if(!a){$('cascade').innerHTML='<div class="empty">Loading…</div>';return}
  const ck=(ok,name,value)=>`<div class="ck"><i class="${ok===true?'ok':ok===false?'no':'na'}">${ok===true?'✓':ok===false?'✕':'•'}</i><span>${name}</span><b>${value}</b></div>`,dir=d=>d===1?'▲ Bullish':d===-1?'▼ Bearish':'-';
  const d=a.dir,match=x=>d?x===d:null;
  set('mf-sub',baseOf(a.symbol)+'/USDT · same checks the bot uses');
- $('cascade').innerHTML=`<div class="verdict ${a.ready?'go':d?'stop':''}">${esc(a.ready?a.verdict:d?a.verdict:'WAITING FOR A 15M SETUP')}</div>`+ck(d?true:null,'15M setup',d?esc(TYPE[a.type]):'Breakout or pullback')+ck(match(a.d1h),'1H trend',dir(a.d1h))+ck(match(a.d15),'15M confirmation',dir(a.d15))+ck(a.adx==null?null:!(bot&&bot.settings.adx)||a.adx>=20,'ADX(14)',a.adx==null?'-':a.adx.toFixed(1))+ck(null,'Daily R / S',`${num(a.res)} / ${num(a.sup)}`)+(a.blockers.length&&d?`<div class="blockwhy">${esc(a.blockers.join(' · '))}</div>`:'')}
+ const et=(a.entryTf||(bot&&bot.settings&&bot.settings.timeframe)||'15m').toUpperCase(),tt=(a.trendTf||(bot&&bot.settings&&bot.settings.trend_tf)||'1h').toUpperCase();
+ $('cascade').innerHTML=`<div class="verdict ${a.ready?'go':d?'stop':''}">${esc(a.ready?a.verdict:d?a.verdict:`WAITING FOR A ${et} SETUP`)}</div>`+ck(d?true:null,`${et} setup`,d?esc(TYPE[a.type]):'Breakout or pullback')+ck(match(a.d1h),`${tt} trend`,dir(a.d1h))+ck(match(a.d15),`${et} confirmation`,dir(a.d15))+ck(a.adx==null?null:!(bot&&bot.settings.adx)||a.adx>=20,'ADX(14)',a.adx==null?'-':a.adx.toFixed(1))+ck(null,'Daily R / S',`${num(a.res)} / ${num(a.sup)}`)+(a.blockers.length&&d?`<div class="blockwhy">${esc(a.blockers.join(' · '))}</div>`:'')}
 
 /* ---------- chart ---------- */
 let chart,cs,vs,fs,ss,srLines=[],chartKey='';
@@ -913,8 +924,8 @@ $('cex-resume-bot').onclick=()=>saveSettings({mode:'bot'});
 const syncAcct=()=>document.querySelectorAll('#acctseg button').forEach(b=>b.classList.toggle('active',b.dataset.acct===acct));
 $('acctseg').onclick=e=>{const b=e.target.closest('button');if(!b)return;acct=b.dataset.acct;store.set('acct',acct);live=null;liveErr='';$('tp-margin').value='';syncAcct();renderAccount();loadAccount()};
 $('botform').addEventListener('input',()=>formDirty=true);
-$('bsave').onclick=()=>saveSettings({types:[...document.querySelectorAll('.btype:checked')].map(x=>+x.value),adx:$('badx').checked,tp1:$('btp1').checked,leverage:$('blev').value,margin_pct:$('bmar').value,sl_pct:$('bsl').value,min_rr:$('brr').value,max_positions:$('bmax').value});
-$('brec').onclick=()=>saveSettings({types:[2,5],adx:true,tp1:false,leverage:3,margin_pct:10,sl_pct:0.8,min_rr:1,max_positions:1});
+$('bsave').onclick=()=>saveSettings({types:[...document.querySelectorAll('.btype:checked')].map(x=>+x.value),adx:$('badx').checked,tp1:$('btp1').checked,leverage:$('blev').value,margin_pct:$('bmar').value,sl_pct:$('bsl').value,min_rr:$('brr').value,max_positions:$('bmax').value,timeframe:$('btf').value});
+$('brec').onclick=()=>saveSettings({types:[2,5],adx:true,tp1:false,leverage:3,margin_pct:10,sl_pct:0.8,min_rr:1,max_positions:1,timeframe:'15m'});
 $('exsel').onchange=async e=>{const next=e.target.value;if(!await saveSettings({exchange:next})){e.target.value=exchange;return}exchange=next;store.set('exchange',next);coins=[];candles=[];casc=null;scan=null;live=null;loadCoins();refreshTab()};
 $('resetpaper').onclick=async()=>{if(!confirm('Reset the paper account? All paper trades will be erased.'))return;try{await api('/api/paper/reset',{});toast('Paper account reset');loadAccount()}catch(e){toast(e.message)}};
 $('themebtn').onclick=()=>{const l=document.documentElement.classList.toggle('eey');try{localStorage.setItem('eey_theme',l?'light':'dark')}catch(e){}$('themebtn').textContent=l?'☾':'☀';styleChart()};

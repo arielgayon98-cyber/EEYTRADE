@@ -103,8 +103,8 @@ class HybridStrategyTests(unittest.TestCase):
         self.assertIsNone(strategy.signal(c[:-1], [5]))
         self.assertEqual(pe._defaults()["types"], [2, 5])
         self.assertEqual(pe._defaults()["timeframe"], "15m")
-        self.assertEqual(pe._settings({"settings": {"types": [2, 4]}})["types"], [2, 5])  # migrates preset < 3
-        self.assertEqual(pe._settings({"settings": {"types": [2, 4], "preset": 3}})["types"], [2, 4])  # user choice kept
+        self.assertEqual(pe._settings({"settings": {"types": [2, 4]}})["types"], [2, 4])  # keeps user types
+        self.assertEqual(pe._settings({"settings": {"types": [2, 4], "preset": 4, "timeframe": "4h"}})["trend_tf"], "12h")
 
     def test_manual_take_profit_closes_both_sides(self):
         for side, tp, mark in (("long", 105, 106), ("short", 95, 94)):
@@ -132,6 +132,17 @@ class HybridStrategyTests(unittest.TestCase):
         finally:
             pe._fetch, pe.CTX["make_exchange"] = old
         self.assertEqual(pe._load()["positions"], [])
+
+
+    def test_entry_timeframe_options(self):
+        cur = pe._defaults()
+        for tf, trend in (("15m", "1h"), ("1h", "4h"), ("4h", "12h"), ("12h", "1d")):
+            s = pe.clean_settings({"timeframe": tf, "leverage": 3, "margin_pct": 10, "sl_pct": 1, "types": [2, 5]}, cur)
+            self.assertEqual(s["timeframe"], tf)
+            self.assertEqual(s["trend_tf"], trend)
+            self.assertEqual(s["exit_tf"], tf)
+        with self.assertRaises(ValueError):
+            pe.clean_settings({"timeframe": "5m", "leverage": 3, "margin_pct": 10, "sl_pct": 1, "types": [2]}, cur)
 
     def test_recommended_preset_is_accepted(self):
         rec = {"types": [2, 4], "ema": "9/26", "adx": True, "adx_live": False, "f15": True, "tp1": False, "leverage": 3, "sl_pct": 0.8, "min_rr": 1}
