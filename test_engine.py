@@ -44,7 +44,7 @@ class HybridStrategyTests(unittest.TestCase):
 
     def test_long_and_short_crossover(self):
         import strategy
-        strategy.set_ema("9/26")
+        strategy.set_ema(9, 26)
         for sign in (1, -1):
             # decline/rise then reverse so EMA9 crosses EMA26 on the final closed bar
             v = [100 - sign * i * 0.3 for i in range(60)]
@@ -81,21 +81,36 @@ class HybridStrategyTests(unittest.TestCase):
         self.assertEqual(pos["stopLoss"], 100)
         self.assertEqual(len(d["positions"]), 1)
 
-    def test_adx_separates_trend_from_chop(self):
+    def test_custom_ema_is_saved_and_validated(self):
         import strategy
-        trend = [[i, 0, 101 + i, 99 + i, 100 + i, 1] for i in range(100)]
-        chop = [[i, 0, 101 + i % 2, 99 + i % 2, 100 + i % 2, 1] for i in range(100)]
-        self.assertGreater(strategy.adx(trend), 20)
-        self.assertLess(strategy.adx(chop), 20)
+        base = {"leverage": 3, "margin_pct": 10, "sl_pct": 1}
+        s = pe.clean_settings(dict(base, ema_fast="12", ema_slow="50"), pe._defaults())
+        self.assertEqual((s["ema_fast"], s["ema_slow"], s["ema"]), (12, 50, "12/50"))
+        self.assertEqual(pe._settings({"settings": s})["ema"], "12/50")
+        for fast, slow in ((26, 9), (9, 9), (1, 26), (9, 101), (9.5, 26)):
+            with self.assertRaises(ValueError):
+                pe.clean_settings(dict(base, ema_fast=fast, ema_slow=slow), pe._defaults())
+        strategy.set_ema(12, 50)
+        self.assertEqual((strategy.FAST, strategy.SLOW, strategy.candle_limit()), (12, 50, 200))
+        strategy.set_ema(9, 26)
 
-    def test_ema_9_26_period_is_available(self):
-        import strategy
-        strategy.set_ema("9/26")
-        self.assertEqual((strategy.FAST, strategy.SLOW), (9, 26))
+    def test_no_filters_every_setup_is_ready(self):
+        c = [[i * 900_000, 100, 100.2, 99.8, 100, 1] for i in range(40)]
+        c.append([40 * 900_000, 100, 102, 100, 102, 1])  # wide stop: was blocked by max SL before
+        old = pe._fetch, pe.CTX.get("make_exchange")
+        pe._fetch = lambda ex, sym, tf, *a, **k: c if tf == "15m" else c[:12]
+        pe.CTX["make_exchange"] = lambda *a, **k: None
+        try:
+            a = pe.analyze("okx", "X", cfg=dict(pe._defaults(), types=[5]))
+        finally:
+            pe._fetch, pe.CTX["make_exchange"] = old
+        self.assertTrue(a["ready"])
+        self.assertEqual(a["blockers"], [])
+        self.assertAlmostEqual(a["sl"], a["price"] * (1 - 0.008))
 
     def test_ema_breakout_both_directions_and_is_default(self):
         import strategy
-        strategy.set_ema("9/26")
+        strategy.set_ema(9, 26)
         for sign in (1, -1):
             c = [[i, 100, 100.2, 99.8, 100, 1] for i in range(40)]
             c.append([40, 100, max(100, 100 + sign * 2), min(100, 100 + sign * 2), 100 + sign * 2, 1])
@@ -104,7 +119,6 @@ class HybridStrategyTests(unittest.TestCase):
         self.assertEqual(pe._defaults()["types"], [2, 5])
         self.assertEqual(pe._defaults()["timeframe"], "15m")
         self.assertEqual(pe._settings({"settings": {"types": [2, 4]}})["types"], [2, 4])  # keeps user types
-        self.assertEqual(pe._settings({"settings": {"types": [2, 4], "preset": 4, "timeframe": "4h"}})["trend_tf"], "12h")
 
     def test_manual_take_profit_closes_both_sides(self):
         for side, tp, mark in (("long", 105, 106), ("short", 95, 94)):
@@ -122,7 +136,7 @@ class HybridStrategyTests(unittest.TestCase):
             pos["openedAt"] = 0
             pe._save(d)
         falling = [[i * 900_000, 200 - i, 201 - i, 199 - i, 200 - i, 1] for i in range(60)]
-        strategy.set_ema("9/26")
+        strategy.set_ema(9, 26)
         self.assertEqual(strategy.cross_state(falling)[1], 0)  # the cross is many candles old
         old = pe._fetch, pe.CTX.get("make_exchange")
         pe._fetch = lambda *a, **k: falling
@@ -134,18 +148,43 @@ class HybridStrategyTests(unittest.TestCase):
         self.assertEqual(pe._load()["positions"], [])
 
 
+    def test_counter_ema_entry_waits_for_new_cross(self):
+        import strategy
+        strategy.set_ema(9, 26)
+        def bars(v):
+            return [[i * 900_000, x, x, x, x, 1] for i, x in enumerate(v)]
+        down = [200 - i for i in range(60)]
+        pos = {"side": "long", "openedAt": 58 * 900_000}
+        self.assertFalse(pe.crossed_against(bars(down), 900_000, pos))  # never aligned yet
+        up = down + [141 + i * 4 for i in range(20)]
+        self.assertFalse(pe.crossed_against(bars(up), 900_000, pos))
+        back = up + [217 - i * 8 for i in range(1, 15)]
+        self.assertTrue(pe.crossed_against(bars(back), 900_000, pos))
+
+    def test_entry_reason_explains_type(self):
+        import strategy
+        strategy.set_ema(9, 26)
+        c = [[i, 100, 100.2, 99.8, 100, 1] for i in range(40)]
+        for sign, word in ((1, "itaas"), (-1, "ilalim")):
+            bar = [40, 100, max(100, 100 + sign * 2), min(100, 100 + sign * 2), 100 + sign * 2, 1]
+            text = strategy.explain(c + [bar], sign, 5)
+            self.assertIn(word, text)
+            self.assertIn("EMA26", text)
+            self.assertNotIn("-", text)
+        for t in (1, 2, 3, 4):
+            self.assertTrue(strategy.explain(c, 1, t))
+
     def test_entry_timeframe_options(self):
         cur = pe._defaults()
-        for tf, trend in (("15m", "1h"), ("1h", "4h"), ("4h", "12h"), ("12h", "1d")):
+        for tf in ("15m", "1h", "4h", "12h"):
             s = pe.clean_settings({"timeframe": tf, "leverage": 3, "margin_pct": 10, "sl_pct": 1, "types": [2, 5]}, cur)
             self.assertEqual(s["timeframe"], tf)
-            self.assertEqual(s["trend_tf"], trend)
             self.assertEqual(s["exit_tf"], tf)
         with self.assertRaises(ValueError):
             pe.clean_settings({"timeframe": "5m", "leverage": 3, "margin_pct": 10, "sl_pct": 1, "types": [2]}, cur)
 
     def test_recommended_preset_is_accepted(self):
-        rec = {"types": [2, 4], "ema": "9/26", "adx": True, "adx_live": False, "f15": True, "tp1": False, "leverage": 3, "sl_pct": 0.8, "min_rr": 1}
+        rec = {"types": [2, 4], "ema_fast": 9, "ema_slow": 26, "tp1": False, "leverage": 3, "sl_pct": 0.8}
         saved = pe.clean_settings(rec, pe._defaults())
         for k, v in rec.items():
             self.assertEqual(saved[k], v)

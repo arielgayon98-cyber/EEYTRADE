@@ -2,31 +2,18 @@
 NAMES = {1: "Crossover", 2: "Pullback & Bounce", 3: "Liquidity Sweep", 4: "Breakout & Retest", 5: "EMA Breakout"}
 
 
-PERIODS = {"9/15": (9, 15), "9/26": (9, 26)}
 FAST, SLOW = 9, 26
+MAX_SLOW = 100
 
 
-def set_ema(name):
+def set_ema(fast, slow):
     global FAST, SLOW
-    FAST, SLOW = PERIODS[name]
+    FAST, SLOW = int(fast), int(slow)
 
 
-def adx(c, n=14):
-    """Wilder ADX: trend strength only, not direction."""
-    tr = up = dn = val = 0.0
-    seen = []
-    for i in range(1, len(c)):
-        h, l, ph, pl, pc = (float(x) for x in (c[i][2], c[i][3], c[i-1][2], c[i-1][3], c[i-1][4]))
-        a, b = h - ph, pl - l
-        k = 1 if i <= n else 1 - 1 / n
-        tr = tr * k + max(h - l, abs(h - pc), abs(l - pc))
-        up = up * k + (a if a > b and a > 0 else 0)
-        dn = dn * k + (b if b > a and b > 0 else 0)
-        if i >= n:
-            dx = 100 * abs(up - dn) / (up + dn) if up + dn else 0.0
-            seen.append(dx)
-            val = sum(seen) / len(seen) if len(seen) <= n else (val * (n - 1) + dx) / n
-    return val
+def candle_limit():
+    """Enough history for the slow EMA to settle (300 = per-request cap on OKX)."""
+    return min(300, max(120, SLOW * 4))
 
 
 def ema(v, p):
@@ -84,6 +71,33 @@ def signal(c, types):
             stop = d * hit[1]
             return d, hit[0], stop * (1 - d * 0.0005)
     return None
+
+
+def _n(x):
+    return f"{abs(x):,.8g}" if abs(x) >= 1000 else f"{abs(x):.6g}"
+
+
+def explain(c, d, typ):
+    """Why this type fired on the last closed candle (Tagalog, with the actual numbers)."""
+    data = c if d == 1 else _mirror(c)
+    h, l, cl = ([float(x[i]) for x in data] for i in (2, 3, 4))
+    f, s = ema(cl, FAST), ema(cl, SLOW)
+    up = d == 1
+    above, below = ("itaas", "ilalim") if up else ("ilalim", "itaas")
+    color = "green" if up else "red"
+    emas = f"EMA{FAST} {_n(f[-1])}, EMA{SLOW} {_n(s[-1])}"
+    if typ == 1:
+        why = f"EMA{FAST} tumawid pa{above} ng EMA{SLOW}"
+    elif typ == 2:
+        why = (f"pullback papunta sa EMA (umabot sa {_n(min(l[-4:]))}), tapos {color} rejection candle; "
+               f"EMA{SLOW} {'paakyat' if up else 'pababa'}")
+    elif typ == 3:
+        why = f"winalis ang swing {'low' if up else 'high'} {_n(min(l[-23:-3]))}, bumalik at nagsara sa {above} ng parehong EMA"
+    elif typ == 4:
+        why = f"nabasag ang level {_n(max(h[-30:-10]))}, ni-retest, tapos {color} na bounce"
+    else:
+        why = f"nagsara ang {color} candle sa {above} ng parehong EMA (dating nasa {below} o dikit)"
+    return f"{why} · close {_n(cl[-1])} · {emas}"
 
 
 def daily_levels(daily, price):

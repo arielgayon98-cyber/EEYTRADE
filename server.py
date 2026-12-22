@@ -92,7 +92,7 @@ button{width:100%;min-height:50px;margin-top:20px;border:0;border-radius:12px;ba
 </style></head><body>
 <form class="box" method="post" action="/login" autocomplete="on">
 <img class="logo" src="/static/icon-192.png?v=54" alt="">
-<h1>EEYTRADE</h1><p class="sub">EMA 9/26 Hybrid · sign in</p>
+<h1>EEYTRADE</h1><p class="sub">EMA Hybrid · sign in</p>
 %ERROR%
 <label for="u">Username</label><input id="u" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required value="%USER%">
 <label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required %AUTOFOCUS%>

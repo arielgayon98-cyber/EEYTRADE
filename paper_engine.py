@@ -1,8 +1,8 @@
-"""EEYCASCADE paper account + hybrid EMA9/26 1H/5M/15M long/short bot.
+"""EEYCASCADE paper account + hybrid EMA long/short bot.
 
-Entry: closed entry-TF Type 2/5 setups filtered by higher-TF trend + entry-TF EMA alignment + ADX.
-Exit: confirmed closed 15M EMA9/26 crossover against the position.
-Emergency SL is independent. One bot position at a time."""
+Entry: closed entry-TF setups (user-selected types). No trend, ADX, R:R or S/R filters.
+Exit: confirmed closed EMA fast/slow crossover against the position, on the entry TF.
+Emergency SL is independent."""
 import csv
 import io
 import json
@@ -40,10 +40,8 @@ TF_MS = {"5m":300_000,"15m":900_000,"30m":1_800_000,"1h":3_600_000,"2h":7_200_00
          "4h":14_400_000,"12h":43_200_000,"1d":86_400_000}
 TIMEFRAMES = tuple(TF_MS)
 ENTRY_TFS = ("15m", "1h", "4h", "12h")
-# Higher-TF trend filter for each entry timeframe (more accurate, less noise)
-TREND_TF = {"15m": "1h", "1h": "4h", "4h": "12h", "12h": "1d"}
 GATES = {"ema_hybrid": TIMEFRAMES}
-GATE_TEXT = {"ema_hybrid": "Higher-TF EMA9/26 trend · entry TF pullback/breakout · same-TF exit · ADX14"}
+GATE_TEXT = {"ema_hybrid": "Entry TF EMA setup · no filters · same-TF EMA cross exit"}
 
 CTX = {}          # injected by server.attach(): make_exchange, get_top_coins, ensure_scanner, classify, ema_series
 MARKS = {}        # (exchange, symbol) -> last price seen by the engine
@@ -140,7 +138,7 @@ def _defaults():
             "gate": "ema_hybrid", "leverage": int(os.getenv("BOT_LEVERAGE", "3")),
             "margin_pct": float(os.getenv("BOT_MARGIN_PCT", "10")), "max_positions": 1,
             "sl_pct": float(os.getenv("BOT_SL_PCT", "0.8")), "rr": 0.0,
-            "lock": False, "lock_at": 0.6, "exit15": True, "exit_tf": "15m", "timeframe": "15m", "types": [2, 5], "preset": 4, "f15": True, "min_rr": 1.0, "tp1": False, "ema": "9/26", "adx": True, "adx_live": False}
+            "lock": False, "lock_at": 0.6, "exit15": True, "exit_tf": "15m", "timeframe": "15m", "types": [2, 5], "preset": 4, "tp1": False, "ema_fast": 9, "ema_slow": 26}
 
 def _settings(d):
     s = _defaults()
@@ -155,8 +153,8 @@ def _settings(d):
     # Enforce fixed strategy pieces; timeframe + max_positions + types are user-configurable.
     entry = s.get("timeframe") if s.get("timeframe") in ENTRY_TFS else "15m"
     s.update({"gate": "ema_hybrid", "rr": 0.0, "lock": False, "exit15": True,
-              "timeframe": entry, "exit_tf": entry, "f15": True, "adx_live": False, "ema": "9/26",
-              "trend_tf": TREND_TF[entry]})
+              "timeframe": entry, "exit_tf": entry})
+    s["ema"] = f"{s['ema_fast']}/{s['ema_slow']}"
     try:
         s["max_positions"] = max(1, min(5, int(s.get("max_positions", 1))))
     except (TypeError, ValueError):
@@ -166,7 +164,7 @@ def _settings(d):
 def clean_settings(patch, cur):
     s = dict(cur)
     for k, v in (patch or {}).items():
-        if k in ("mode", "exchange", "leverage", "margin_pct", "sl_pct", "types", "f15", "min_rr", "tp1", "ema", "adx", "adx_live", "max_positions", "timeframe"):
+        if k in ("mode", "exchange", "leverage", "margin_pct", "sl_pct", "types", "tp1", "ema_fast", "ema_slow", "max_positions", "timeframe"):
             s[k] = v
     try:
         s["mode"] = str(s["mode"]).lower()
@@ -174,12 +172,9 @@ def clean_settings(patch, cur):
         s["leverage"] = int(float(s["leverage"]))
         s["margin_pct"] = float(s["margin_pct"])
         s["sl_pct"] = float(s["sl_pct"])
-        s["min_rr"] = float(s["min_rr"])
         s["types"] = sorted({int(x) for x in s["types"]} & {1, 2, 3, 4, 5})
-        s["f15"] = bool(s["f15"])
         s["tp1"] = bool(s["tp1"])
-        s["adx"] = bool(s["adx"])
-        s["adx_live"] = bool(s["adx_live"])
+        fast, slow = float(s["ema_fast"]), float(s["ema_slow"])
         s["max_positions"] = int(float(s.get("max_positions", 1)))
         s["timeframe"] = str(s.get("timeframe", "15m")).lower()
     except (TypeError, ValueError):
@@ -187,11 +182,12 @@ def clean_settings(patch, cur):
     if s["timeframe"] not in ENTRY_TFS:
         raise ValueError("Entry TF must be 15m, 1h, 4h, or 12h")
     s.update({"gate": "ema_hybrid", "rr": 0.0, "lock": False, "exit15": True,
-              "exit_tf": s["timeframe"], "f15": True, "adx_live": False, "ema": "9/26",
-              "trend_tf": TREND_TF[s["timeframe"]]})
-    if s["ema"] not in strategy.PERIODS: raise ValueError("EMA must be 9/15 or 9/26")
+              "exit_tf": s["timeframe"]})
+    if not (fast.is_integer() and slow.is_integer() and 2 <= fast < slow <= strategy.MAX_SLOW):
+        raise ValueError(f"EMA: whole numbers, fast mula 2, mas maliit sa slow, slow hanggang {strategy.MAX_SLOW}")
+    s["ema_fast"], s["ema_slow"] = int(fast), int(slow)
+    s["ema"] = f"{s['ema_fast']}/{s['ema_slow']}"
     if not s["types"]: raise ValueError("Pumili ng kahit isang entry type")
-    if not 0 <= s["min_rr"] <= 10: raise ValueError("Min R:R must be 0-10")
     if not 1 <= s["max_positions"] <= 5: raise ValueError("Max positions must be 1-5")
     if s["mode"] not in ("bot", "manual"):
         raise ValueError("mode must be bot or manual")
@@ -211,7 +207,7 @@ def update_settings(patch):
         s = clean_settings(patch, _settings(d))
         d["settings"] = s
         _save(d)
-    log("info", f"Settings saved: {s['mode'].upper()} · EMA{s['ema']} 1H/5M/15M · {s['leverage']}x · {s['margin_pct']}% margin · max 1 position · emergency SL {s['sl_pct']}%")
+    log("info", f"Settings saved: {s['mode'].upper()} · EMA{s['ema']} · {s['timeframe']} · {s['leverage']}x · {s['margin_pct']}% margin · max {s['max_positions']} position(s) · emergency SL {s['sl_pct']}%")
     return s
 
 
@@ -288,7 +284,7 @@ def _close(d, pos, price, reason):
 
 
 def _apply_exits(d):
-    """Emergency stop/liquidation only. EMA exit is handled on confirmed 4H candles."""
+    """Emergency stop/liquidation only. EMA exit is handled on confirmed entry-TF candles."""
     changed = False
     for pos in list(d["positions"]):
         mark = MARKS.get((pos["exchange"], pos["symbol"]))
@@ -353,47 +349,37 @@ def _split(raw, tf):
 
 
 def analyze(exid, sym, gate=None, full=True, timeframe=None, cfg=None):
-    """Entry-TF pullback/breakout + higher-TF trend filter + ADX + daily S/R."""
+    """Entry-TF EMA setup. No filters: every setup is tradable."""
     s = cfg or _settings(_load())
-    strategy.set_ema(s["ema"])
+    strategy.set_ema(s["ema_fast"], s["ema_slow"])
     entry_tf = s.get("timeframe") if s.get("timeframe") in ENTRY_TFS else "15m"
-    trend_tf = TREND_TF[entry_tf]
     ex = CTX["make_exchange"](exid, tag="bot")
-    c_entry, _ = _split(_fetch(ex, sym, entry_tf, 120), entry_tf)
+    c_entry, _ = _split(_fetch(ex, sym, entry_tf, strategy.candle_limit()), entry_tf)
     price, ts = float(c_entry[-1][4]), int(c_entry[-1][0])
     hit = strategy.signal(c_entry, s["types"])
     out = {"symbol": sym, "exchange": exid, "price": price, "m5Ts": ts, "entryTf": entry_tf,
-           "trendTf": trend_tf, "exitTf": entry_tf, "dir": 0, "ready": False,
-           "type": None, "sl": None, "tp1": None, "rr": None, "res": None, "sup": None, "d15": 0, "d1h": 0,
-           "reasons": [], "blockers": [], "verdict": "WAIT"}
+           "exitTf": entry_tf, "dir": 0, "ready": False, "type": None, "sl": None, "tp1": None,
+           "res": None, "sup": None, "reasons": [], "blockers": [], "verdict": "WAIT"}
     if not hit and not full:
         return out
-    # Confirmation + ADX on entry TF; trend filter on the higher TF.
-    c_trend, _ = _split(_fetch(ex, sym, trend_tf, 120), trend_tf)
-    daily, _ = _daily(ex, sym)
-    out["d15"] = strategy.cross_state(c_entry)[0]   # entry-TF EMA direction (confirmation)
-    out["d1h"] = strategy.cross_state(c_trend)[0]  # higher-TF trend filter
-    out["adx"] = strategy.adx(c_entry, 14)
-    out["res"], out["sup"] = strategy.daily_levels(daily, price)
+    try:  # daily S/R is only for the chart and optional TP1; it never blocks a trade
+        daily, _ = _daily(ex, sym)
+        out["res"], out["sup"] = strategy.daily_levels(daily, price)
+    except Exception:
+        pass
     if not hit:
         out["blockers"] = [f"Walang {entry_tf} setup"]
         return out
     d, typ, sl = hit
-    sl = min_stop(price, sl, d)
-    tp = out["res"] if d == 1 else out["sup"]
-    risk = (price - sl) * d
-    rr = (tp - price) * d / risk if tp and risk > 0 else None
-    why = []
-    if s["adx"] and out["adx"] < 20: why.append("sideways (ADX < 20)")
-    if out["d1h"] != d: why.append(f"{trend_tf} EMA trend hindi align")
-    if out["d15"] != d: why.append(f"{entry_tf} EMA confirmation hindi align")
-    if risk <= 0 or risk / price * 100 > s["sl_pct"]: why.append("stop lampas sa max SL")
-    if rr is None: why.append("walang daily level")
-    elif rr < s["min_rr"]: why.append("masyadong malapit ang daily S/R")
+    sl = bound_stop(price, sl, d, s["sl_pct"])
     side = "LONG" if d == 1 else "SHORT"
-    out.update(dir=d, type=typ, sl=sl, tp1=tp, rr=rr, blockers=why, ready=not why,
-               reasons=[f"{entry_tf} {side} · Type {typ} {strategy.NAMES[typ]}"],
-               verdict=f"{side} READY" if not why else f"{side} BLOCKED")
+    reasons = [f"{entry_tf} {side} · Type {typ} {strategy.NAMES[typ]}: {strategy.explain(c_entry, d, typ)}"]
+    also = [t for t in s["types"] if t != typ and (strategy.signal(c_entry, [t]) or (0,))[0] == d]
+    if also:
+        reasons.append("Tumugma rin: " + ", ".join(f"Type {t} {strategy.NAMES[t]}" for t in also))
+    out.update(dir=d, type=typ, sl=sl, tp1=out["res"] if d == 1 else out["sup"], ready=True,
+               reasons=reasons,
+               verdict=f"{side} READY")
     return out
 
 
@@ -414,18 +400,20 @@ def min_stop(price, sl, d):
     return price - d * max((price - sl) * d, price * MIN_SL)
 
 
+def bound_stop(price, sl, d, max_pct):
+    """Keep the stop at least MIN_SL away, and pull it in to the max SL instead of skipping the trade."""
+    risk = min((price - min_stop(price, sl, d)) * d, price * max_pct / 100)
+    return price - d * risk
+
+
 def entry_block(a, px, s):
     """Why a signal can no longer be filled at the live price (None = OK to enter)."""
-    d, sl, tp = a["dir"], a["sl"], a["tp1"]
+    d, sl = a["dir"], a["sl"]
     planned, risk = (a["price"] - sl) * d, (px - sl) * d
     if px <= 0 or risk <= 0:
         return "lampas na sa SL ang presyo"
     if abs(px - a["price"]) > planned * 0.3:
         return "nakalayo na ang presyo sa signal"
-    if risk / px * 100 > s["sl_pct"]:
-        return "stop lampas sa max SL"
-    if (tp - px) * d / risk < s["min_rr"]:
-        return "masyadong malapit ang daily S/R"
     return None
 
 
@@ -471,8 +459,7 @@ def _entry_cycle(s):
             _bump(blocks, "data error"); continue
         why = entry_block(a, px, s)
         if not why:
-            a["sl"] = min_stop(px, a["sl"], a["dir"])
-            why = entry_block(dict(a, price=px), px, s)
+            a["sl"] = bound_stop(px, a["sl"], a["dir"], s["sl_pct"])
         if why:
             _bump(blocks, why); continue
         with LOCK:
@@ -487,7 +474,8 @@ def _entry_cycle(s):
             if margin < 5:
                 _bump(blocks, "not enough free margin"); continue
             side = "long" if a["dir"] == 1 else "short"
-            try: pos = _open(d, exid, sym, side, px, margin, s["leverage"], a["tp1"] if s["tp1"] else 0, a["sl"], "bot", a["reasons"])
+            tp = a["tp1"] if s["tp1"] and a["tp1"] and (a["tp1"] - px) * a["dir"] > 0 else 0
+            try: pos = _open(d, exid, sym, side, px, margin, s["leverage"], tp, a["sl"], "bot", a["reasons"])
             except ValueError as exc:
                 log("block", f"{sym}: {exc}", sym); continue
             if s["tp1"]:
@@ -496,10 +484,22 @@ def _entry_cycle(s):
             MARKS[(exid, sym)] = px
             opened += 1
             full = len(d["positions"]) >= s["max_positions"]
-        log("entry", f"{sym.split('/')[0]} {side.upper()} @ {px:g} · {a['reasons'][0]} · SL {a['sl']:g}", sym)
+        log("entry", f"{sym.split('/')[0]} {side.upper()} @ {px:g} · {' · '.join(a['reasons'])} · SL {a['sl']:g}", sym)
         if full:
             break
     BOT.update(live=0, scanned=evaluated, total=evaluated, evaluated=evaluated, opened=opened, blocks=blocks, state="holding" if opened else "scanning")
+
+def crossed_against(c, tf_ms, pos):
+    """True only if the EMAs turned against the position after entry.
+    A trade opened while the EMAs still point the other way waits for them to align first."""
+    cl = [float(x[4]) for x in c]
+    d = _dir(pos["side"])
+    diff = [(a - b) * d for a, b in zip(strategy.ema(cl, strategy.FAST), strategy.ema(cl, strategy.SLOW))]
+    if diff[-1] >= 0 or c[-1][0] + tf_ms <= pos["openedAt"]:
+        return False
+    before = [i for i, x in enumerate(c) if x[0] + tf_ms <= pos["openedAt"]]
+    return not before or max(diff[before[-1]:]) > 0
+
 
 def _exit_cross_cycle():
     """Close on a closed entry-TF EMA cross against the position."""
@@ -508,15 +508,14 @@ def _exit_cross_cycle():
     s = _settings(_load())
     name = s["ema"]
     exit_tf = s.get("exit_tf") if s.get("exit_tf") in TF_MS else (s.get("timeframe") if s.get("timeframe") in ENTRY_TFS else "15m")
-    strategy.set_ema(name)
+    strategy.set_ema(s["ema_fast"], s["ema_slow"])
     for pos in cand:
         try:
             ex = CTX["make_exchange"](pos["exchange"], tag="bot")
-            c_exit, _ = _split(_fetch(ex, pos["symbol"], exit_tf, 60), exit_tf)
+            c_exit, _ = _split(_fetch(ex, pos["symbol"], exit_tf, strategy.candle_limit()), exit_tf)
         except Exception:
             continue
-        trend = strategy.cross_state(c_exit)[0]
-        if trend != -_dir(pos["side"]) or c_exit[-1][0] + TF_MS[exit_tf] <= pos["openedAt"]:
+        if not crossed_against(c_exit, TF_MS[exit_tf], pos):
             continue
         with LOCK:
             d = _load()
