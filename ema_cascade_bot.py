@@ -26,7 +26,8 @@ PAPER_BALANCE = float(os.getenv("PAPER_BALANCE", "1000"))
 MIN_LIVE_BALANCE = float(os.getenv("MIN_LIVE_BALANCE", "100"))
 POSITION_PCT = float(os.getenv("POSITION_PCT", "10"))
 LEVERAGE = int(os.getenv("LEVERAGE", "3"))
-STOP_LOSS_PCT = float(os.getenv("STOP_LOSS_PCT", "1"))
+STOP_LOSS_PCT = 1.0  # fixed 1.00% price movement
+TAKE_PROFIT_PCT = 0.85  # fixed 0.85% price movement
 FEE_RATE = float(os.getenv("FEE_RATE", "0.0006"))
 TRADE_LOG = os.getenv("TRADE_LOG", "trades.csv")
 STATE_FILE = os.getenv("BOT_STATE_FILE", "bot_state.json")
@@ -178,6 +179,7 @@ class Bot:
         if size <= 0:
             raise ValueError("Calculated order size is zero")
         sl = price * (1 - STOP_LOSS_PCT / 100.0) if direction == 1 else price * (1 + STOP_LOSS_PCT / 100.0)
+        tp = price * (1 + TAKE_PROFIT_PCT / 100.0) if direction == 1 else price * (1 - TAKE_PROFIT_PCT / 100.0)
         self.order(side, size)
         if not DRY_RUN:
             try:
@@ -193,10 +195,10 @@ class Bot:
             fee = notional * FEE_RATE
             self.balance -= fee
             self.log_trade("OPEN", "LONG" if direction == 1 else "SHORT", size, price, fee=fee)
-        self.pos = {"dir": direction, "entry": price, "size": size, "sl": sl, "entry_ts": int(time.time()*1000), "signal_key": signal_key}
+        self.pos = {"dir": direction, "entry": price, "size": size, "sl": sl, "tp": tp, "entry_ts": int(time.time()*1000), "signal_key": signal_key}
         self.last_signal = signal_key
         self.save_state()
-        print(f"[OPEN] {'LONG' if direction == 1 else 'SHORT'} @ {price:.8f} SL={sl:.8f}")
+        print(f"[OPEN] {'LONG' if direction == 1 else 'SHORT'} @ {price:.8f} TP={tp:.8f} SL={sl:.8f}")
 
     def close(self, reason, price):
         if not self.pos:
@@ -228,10 +230,15 @@ class Bot:
     def step(self):
         s = self.snapshot()
         price = s["price"]
-        # Independent emergency stop; this is the only non-EMA exit.
-        if self.pos and self.pos.get("sl") and price <= self.pos["sl"]:
-            self.close("EMERGENCY STOP LOSS", price)
-            return
+        # Fixed price-movement exits are checked before the confirmed EMA exit.
+        if self.pos:
+            direction = self.pos["dir"]
+            if self.pos.get("tp") and (price - self.pos["tp"]) * direction >= 0:
+                self.close("FIXED TAKE PROFIT +0.85%", price)
+                return
+            if self.pos.get("sl") and (price - self.pos["sl"]) * direction <= 0:
+                self.close("FIXED STOP LOSS -1.00%", price)
+                return
         ts = s["candle_ts"]
         if self.pos:
             # Position lock: ignore every crossover except a valid closed SELL EXIT.

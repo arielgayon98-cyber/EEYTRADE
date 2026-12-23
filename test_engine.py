@@ -106,7 +106,7 @@ class HybridStrategyTests(unittest.TestCase):
             pe._fetch, pe.CTX["make_exchange"] = old
         self.assertTrue(a["ready"])
         self.assertEqual(a["blockers"], [])
-        self.assertAlmostEqual(a["sl"], a["price"] * (1 - 0.008))
+        self.assertAlmostEqual(a["sl"], a["price"] * (1 - 0.01))
 
     def test_ema_breakout_both_directions_and_is_default(self):
         import strategy
@@ -119,6 +119,23 @@ class HybridStrategyTests(unittest.TestCase):
         self.assertEqual(pe._defaults()["types"], [2, 5])
         self.assertEqual(pe._defaults()["timeframe"], "15m")
         self.assertEqual(pe._settings({"settings": {"types": [2, 4]}})["types"], [2, 4])  # keeps user types
+
+
+    def test_fixed_bot_brackets_are_085_percent_tp_and_1_percent_sl(self):
+        for direction in (1, -1):
+            entry = 100.0
+            tp = entry * (1 + direction * pe.FIXED_TP_PCT / 100.0)
+            sl = entry * (1 - direction * pe.FIXED_SL_PCT / 100.0)
+            if direction == 1:
+                self.assertAlmostEqual(tp, 100.85)
+                self.assertAlmostEqual(sl, 99.0)
+            else:
+                self.assertAlmostEqual(tp, 99.15)
+                self.assertAlmostEqual(sl, 101.0)
+        forced = pe.clean_settings({"sl_pct": 0.8, "leverage": 3, "margin_pct": 10}, pe._defaults())
+        self.assertEqual(forced["sl_pct"], 1.0)
+        self.assertEqual(forced["tp_pct"], 0.85)
+        self.assertFalse(forced["tp1"])
 
     def test_manual_take_profit_closes_both_sides(self):
         for side, tp, mark in (("long", 105, 106), ("short", 95, 94)):
@@ -184,7 +201,7 @@ class HybridStrategyTests(unittest.TestCase):
             pe.clean_settings({"timeframe": "5m", "leverage": 3, "margin_pct": 10, "sl_pct": 1, "types": [2]}, cur)
 
     def test_recommended_preset_is_accepted(self):
-        rec = {"types": [2, 4], "ema_fast": 9, "ema_slow": 26, "tp1": False, "leverage": 3, "sl_pct": 0.8}
+        rec = {"types": [2, 4], "ema_fast": 9, "ema_slow": 26, "tp1": False, "leverage": 3, "sl_pct": 1.0}
         saved = pe.clean_settings(rec, pe._defaults())
         for k, v in rec.items():
             self.assertEqual(saved[k], v)

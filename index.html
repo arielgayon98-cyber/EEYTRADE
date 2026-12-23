@@ -681,11 +681,11 @@ html.eey .ipanel,html.eey .aiover{background:#fffffff5;border-color:#e3e6ee;box-
    <label class="srow"><span>Type 2 · Pullback &amp; Bounce ★</span><input type="checkbox" class="btype" value="2"></label>
    <label class="srow"><span>Type 3 · Liquidity Sweep</span><input type="checkbox" class="btype" value="3"></label>
    <label class="srow"><span>Type 4 · Breakout &amp; Retest</span><input type="checkbox" class="btype" value="4"></label>
-   <label class="srow"><span>TP1 at daily S/R (50%)</span><input type="checkbox" id="btp1"></label>
+   <div class="srow"><span>Fixed Take Profit</span><b class="green">+0.85% price</b></div>
   </div>
   <div class="tplab">Leverage (x)</div><input class="input" id="blev" inputmode="numeric">
   <div class="tplab">Margin per trade (% equity)</div><input class="input" id="bmar" inputmode="decimal">
-  <div class="tplab">Max stop loss (% price)</div><input class="input" id="bsl" inputmode="decimal">
+  <div class="tplab">Fixed stop loss (% price)</div><input class="input" id="bsl" value="1.00" readonly>
   <div class="tplab">Entry timeframe (pullback / breakout)</div>
   <select class="select" id="btf" style="width:100%">
     <option value="15m">15 minutes</option>
@@ -697,7 +697,7 @@ html.eey .ipanel,html.eey .aiover{background:#fffffff5;border-color:#e3e6ee;box-
   <div class="tplab">Max open positions (1–5)</div><input class="input" id="bmax" inputmode="numeric" min="1" max="5">
   <button class="btn ghost" id="brec" style="width:100%;margin-top:12px">⭐ Use recommended settings</button>
   <button class="btn" id="bsave" style="width:100%;margin-top:12px">Save bot settings</button>
-  <p class="help">★ Recommended. Choose entry TF (15m/1H/4H/12H). No filters: every setup is traded. Exit = entry TF. Stop is capped at Max stop loss. Max 1–5 positions.</p>
+  <p class="help">★ Recommended. Choose entry TF (15m/1H/4H/12H). No filters: every setup is traded. Exit = entry TF. Fixed TP 0.85% and SL 1.00% of entry price movement. Max 1–5 positions.</p>
  </section>
  <div class="grouphead"><span>Records</span></div>
  <section class="card"><a class="btn" style="display:block;text-align:center;text-decoration:none" href="/api/records.csv" download>Download trades (CSV)</a>
@@ -820,10 +820,10 @@ function renderBot(){
  set('home-style-badge','ENTRY TF SETUP · SAME-TF EXIT');
  const etf=(s.timeframe||'15m').toUpperCase();
  set('home-style-badge',`EMA ${s.ema} · ${etf} ENTRY · ${etf} EXIT`);set('emahelp',`EMA ${s.ema_fast} / EMA ${s.ema_slow}`);set('lgfast',`EMA ${s.ema_fast}`);set('lgslow',`EMA ${s.ema_slow}`);document.querySelectorAll('.emapair').forEach(x=>x.textContent=s.ema);drawChart();
- $('botsummary').innerHTML=sr('Strategy',`EMA ${esc(s.ema)} Hybrid · ${etf} entry · ${s.types.map(t=>TYPE[t]).join(' + ')}`)+sr('Filters','Off')+sr('Mode',s.mode==='bot'?'Bot Auto':'Manual')+sr('Positions',`Max ${s.max_positions||1}`)+sr('Position exit',`Confirmed ${etf} EMA cross`)+sr('Risk',`${s.leverage}x · ${s.margin_pct}% · SL ${s.sl_pct}%`)+sr('Scanner',st.error?`<span class="red">${esc(st.error)}</span>`:`${esc(st.state)} · cycle ${st.cycle}`)+(blocks?sr('Blocked',esc(blocks)):'');
+ $('botsummary').innerHTML=sr('Strategy',`EMA ${esc(s.ema)} Hybrid · ${etf} entry · ${s.types.map(t=>TYPE[t]).join(' + ')}`)+sr('Filters','Off')+sr('Mode',s.mode==='bot'?'Bot Auto':'Manual')+sr('Positions',`Max ${s.max_positions||1}`)+sr('Position exit',`Confirmed ${etf} EMA cross`)+sr('Risk / exits',`${s.leverage}x · ${s.margin_pct}% · TP +0.85% / SL -1.00% price`)+sr('Scanner',st.error?`<span class="red">${esc(st.error)}</span>`:`${esc(st.state)} · cycle ${st.cycle}`)+(blocks?sr('Blocked',esc(blocks)):'');
  document.querySelectorAll('#cex-exec-mode button').forEach(b=>b.classList.toggle('active',b.dataset.exec===s.mode));
  $('cex-exec-banner').classList.toggle('show',s.mode==='manual');
- if(!formDirty){document.querySelectorAll('.btype').forEach(x=>x.checked=s.types.includes(+x.value));$('bfast').value=s.ema_fast;$('bslow').value=s.ema_slow;$('btp1').checked=!!s.tp1;$('blev').value=s.leverage;$('bmar').value=s.margin_pct;$('bsl').value=s.sl_pct;if($('bmax'))$('bmax').value=s.max_positions||1;if($('btf'))$('btf').value=s.timeframe||'15m'}
+ if(!formDirty){document.querySelectorAll('.btype').forEach(x=>x.checked=s.types.includes(+x.value));$('bfast').value=s.ema_fast;$('bslow').value=s.ema_slow;$('blev').value=s.leverage;$('bmar').value=s.margin_pct;$('bsl').value=s.sl_pct;if($('bmax'))$('bmax').value=s.max_positions||1;if($('btf'))$('btf').value=s.timeframe||'15m'}
  if(lev==null)setLev(s.leverage,false)}
 function renderCascade(){
  const a=casc;if(!a){$('cascade').innerHTML='<div class="empty">Loading…</div>';return}
@@ -928,8 +928,8 @@ $('cex-resume-bot').onclick=()=>saveSettings({mode:'bot'});
 const syncAcct=()=>document.querySelectorAll('#acctseg button').forEach(b=>b.classList.toggle('active',b.dataset.acct===acct));
 $('acctseg').onclick=e=>{const b=e.target.closest('button');if(!b)return;acct=b.dataset.acct;store.set('acct',acct);live=null;liveErr='';$('tp-margin').value='';syncAcct();renderAccount();loadAccount()};
 $('botform').addEventListener('input',()=>formDirty=true);
-$('bsave').onclick=()=>saveSettings({types:[...document.querySelectorAll('.btype:checked')].map(x=>+x.value),ema_fast:$('bfast').value,ema_slow:$('bslow').value,tp1:$('btp1').checked,leverage:$('blev').value,margin_pct:$('bmar').value,sl_pct:$('bsl').value,max_positions:$('bmax').value,timeframe:$('btf').value});
-$('brec').onclick=()=>saveSettings({ema_fast:9,ema_slow:26,types:[2,5],tp1:false,leverage:3,margin_pct:10,sl_pct:0.8,max_positions:1,timeframe:'15m'});
+$('bsave').onclick=()=>saveSettings({types:[...document.querySelectorAll('.btype:checked')].map(x=>+x.value),ema_fast:$('bfast').value,ema_slow:$('bslow').value,leverage:$('blev').value,margin_pct:$('bmar').value,sl_pct:$('bsl').value,max_positions:$('bmax').value,timeframe:$('btf').value});
+$('brec').onclick=()=>saveSettings({ema_fast:9,ema_slow:26,types:[2,5],leverage:3,margin_pct:10,sl_pct:1.0,max_positions:1,timeframe:'15m'});
 $('exsel').onchange=async e=>{const next=e.target.value;if(!await saveSettings({exchange:next})){e.target.value=exchange;return}exchange=next;store.set('exchange',next);coins=[];candles=[];casc=null;scan=null;live=null;loadCoins();refreshTab()};
 $('resetpaper').onclick=async()=>{if(!confirm('Reset the paper account? All paper trades will be erased.'))return;try{await api('/api/paper/reset',{});toast('Paper account reset');loadAccount()}catch(e){toast(e.message)}};
 $('themebtn').onclick=()=>{const l=document.documentElement.classList.toggle('eey');try{localStorage.setItem('eey_theme',l?'light':'dark')}catch(e){}$('themebtn').textContent=l?'☾':'☀';styleChart()};

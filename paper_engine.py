@@ -137,7 +137,7 @@ def _defaults():
     return {"mode": os.getenv("BOT_MODE", "bot").lower(), "exchange": CTX.get("default_exchange", "okx"),
             "gate": "ema_hybrid", "leverage": int(os.getenv("BOT_LEVERAGE", "3")),
             "margin_pct": float(os.getenv("BOT_MARGIN_PCT", "10")), "max_positions": 1,
-            "sl_pct": float(os.getenv("BOT_SL_PCT", "0.8")), "rr": 0.0,
+            "sl_pct": FIXED_SL_PCT, "tp_pct": FIXED_TP_PCT, "rr": 0.0,
             "lock": False, "lock_at": 0.6, "exit15": True, "exit_tf": "15m", "timeframe": "15m", "types": [2, 5], "preset": 4, "tp1": False, "ema_fast": 9, "ema_slow": 26}
 
 def _settings(d):
@@ -153,7 +153,7 @@ def _settings(d):
     # Enforce fixed strategy pieces; timeframe + max_positions + types are user-configurable.
     entry = s.get("timeframe") if s.get("timeframe") in ENTRY_TFS else "15m"
     s.update({"gate": "ema_hybrid", "rr": 0.0, "lock": False, "exit15": True,
-              "timeframe": entry, "exit_tf": entry})
+              "timeframe": entry, "exit_tf": entry, "sl_pct": FIXED_SL_PCT, "tp_pct": FIXED_TP_PCT, "tp1": False})
     s["ema"] = f"{s['ema_fast']}/{s['ema_slow']}"
     try:
         s["max_positions"] = max(1, min(5, int(s.get("max_positions", 1))))
@@ -182,7 +182,7 @@ def clean_settings(patch, cur):
     if s["timeframe"] not in ENTRY_TFS:
         raise ValueError("Entry TF must be 15m, 1h, 4h, or 12h")
     s.update({"gate": "ema_hybrid", "rr": 0.0, "lock": False, "exit15": True,
-              "exit_tf": s["timeframe"]})
+              "exit_tf": s["timeframe"], "sl_pct": FIXED_SL_PCT, "tp_pct": FIXED_TP_PCT, "tp1": False})
     if not (fast.is_integer() and slow.is_integer() and 2 <= fast < slow <= strategy.MAX_SLOW):
         raise ValueError(f"EMA: whole numbers, fast mula 2, mas maliit sa slow, slow hanggang {strategy.MAX_SLOW}")
     s["ema_fast"], s["ema_slow"] = int(fast), int(slow)
@@ -207,7 +207,7 @@ def update_settings(patch):
         s = clean_settings(patch, _settings(d))
         d["settings"] = s
         _save(d)
-    log("info", f"Settings saved: {s['mode'].upper()} · EMA{s['ema']} · {s['timeframe']} · {s['leverage']}x · {s['margin_pct']}% margin · max {s['max_positions']} position(s) · emergency SL {s['sl_pct']}%")
+    log("info", f"Settings saved: {s['mode'].upper()} · EMA{s['ema']} · {s['timeframe']} · {s['leverage']}x · {s['margin_pct']}% margin · max {s['max_positions']} position(s) · fixed TP {FIXED_TP_PCT}% / SL {FIXED_SL_PCT}% price movement")
     return s
 
 
@@ -371,7 +371,7 @@ def analyze(exid, sym, gate=None, full=True, timeframe=None, cfg=None):
         out["blockers"] = [f"Walang {entry_tf} setup"]
         return out
     d, typ, sl = hit
-    sl = bound_stop(price, sl, d, s["sl_pct"])
+    sl = price * (1 - d * FIXED_SL_PCT / 100.0)  # fixed price-movement stop
     side = "LONG" if d == 1 else "SHORT"
     reasons = [f"{entry_tf} {side} · Type {typ} {strategy.NAMES[typ]}: {strategy.explain(c_entry, d, typ)}"]
     also = [t for t in s["types"] if t != typ and (strategy.signal(c_entry, [t]) or (0,))[0] == d]
@@ -393,7 +393,9 @@ def _bump(blocks, key):
     blocks[key] = blocks.get(key, 0) + 1
 
 
-MIN_SL = 0.004   # stops closer than 0.4% are noise and fees
+FIXED_TP_PCT = 0.85
+FIXED_SL_PCT = 1.00
+MIN_SL = 0.004   # legacy pattern-stop helper; entry logic remains unchanged
 
 
 def min_stop(price, sl, d):
@@ -459,7 +461,7 @@ def _entry_cycle(s):
             _bump(blocks, "data error"); continue
         why = entry_block(a, px, s)
         if not why:
-            a["sl"] = bound_stop(px, a["sl"], a["dir"], s["sl_pct"])
+            a["sl"] = px * (1 - a["dir"] * FIXED_SL_PCT / 100.0)  # fixed from actual fill
         if why:
             _bump(blocks, why); continue
         with LOCK:
@@ -474,12 +476,10 @@ def _entry_cycle(s):
             if margin < 5:
                 _bump(blocks, "not enough free margin"); continue
             side = "long" if a["dir"] == 1 else "short"
-            tp = a["tp1"] if s["tp1"] and a["tp1"] and (a["tp1"] - px) * a["dir"] > 0 else 0
+            tp = px * (1 + a["dir"] * FIXED_TP_PCT / 100.0)  # fixed price-movement target
             try: pos = _open(d, exid, sym, side, px, margin, s["leverage"], tp, a["sl"], "bot", a["reasons"])
             except ValueError as exc:
                 log("block", f"{sym}: {exc}", sym); continue
-            if s["tp1"]:
-                pos["tp1Done"] = False
             d["signals"][key] = _ts(); _save(d)
             MARKS[(exid, sym)] = px
             opened += 1
