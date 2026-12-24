@@ -26,8 +26,8 @@ PAPER_BALANCE = float(os.getenv("PAPER_BALANCE", "1000"))
 MIN_LIVE_BALANCE = float(os.getenv("MIN_LIVE_BALANCE", "100"))
 POSITION_PCT = float(os.getenv("POSITION_PCT", "10"))
 LEVERAGE = int(os.getenv("LEVERAGE", "3"))
-STOP_LOSS_PCT = 0.75  # fixed 0.75% price movement (audit R:R fix)
-TAKE_PROFIT_PCT = 1.50  # fixed 1.50% price movement (audit R:R fix)
+STOP_LOSS_PCT = 1.0  # fixed 1.00% price movement
+TAKE_PROFIT_PCT = 0.85  # fixed 0.85% price movement
 FEE_RATE = float(os.getenv("FEE_RATE", "0.0006"))
 TRADE_LOG = os.getenv("TRADE_LOG", "trades.csv")
 STATE_FILE = os.getenv("BOT_STATE_FILE", "bot_state.json")
@@ -234,10 +234,10 @@ class Bot:
         if self.pos:
             direction = self.pos["dir"]
             if self.pos.get("tp") and (price - self.pos["tp"]) * direction >= 0:
-                self.close(f"FIXED TAKE PROFIT +{TAKE_PROFIT_PCT}%", price)
+                self.close("FIXED TAKE PROFIT +0.85%", price)
                 return
             if self.pos.get("sl") and (price - self.pos["sl"]) * direction <= 0:
-                self.close(f"FIXED STOP LOSS -{STOP_LOSS_PCT}%", price)
+                self.close("FIXED STOP LOSS -1.00%", price)
                 return
         ts = s["candle_ts"]
         if self.pos:
