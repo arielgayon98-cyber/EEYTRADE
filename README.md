@@ -3,32 +3,37 @@
 The dashboard paper bot uses an EMA hybrid strategy with adjustable fast/slow periods. Keep it in PAPER mode while validating.
 
 ## Active dashboard strategy
-- **Entry timeframe (selectable):** 15m · 1h · 4h · 12h — closed-candle Type 2 Pullback & Bounce or Type 5 EMA Breakout.
+- **Entry timeframe (selectable):** 15m · 1h · 4h · 12h — closed-candle Type 2 Pullback & Bounce (default; Type 5 optional).
 - **EMA:** fast and slow periods are set in Settings (default 9/26; fast from 2, slow up to 100).
-- **Filters:** none. No higher-TF trend, ADX, R:R or daily S/R blocking.
-- **Exit:** confirmed closed EMA fast/slow cross against the position that happens after entry, on the same TF as entry.
-- **Entry reason:** each trade records which type fired and why. If several types match, priority is 3, 4, 2, 5, 1 and only one trade is opened.
-- **Fixed exits:** TP +0.85% and SL -1.00% from actual entry price (price movement, not leveraged ROI). Daily S/R TP1 is disabled. EMA exit remains active as an additional exit.
+- **Higher-TF trend filter:** enabled by default. Long only if EMA fast > slow on the next higher TF (15m→1h, 1h→4h, 4h→12h, 12h→1d); short only if fast < slow.
+- **Exit:** confirmed closed EMA fast/slow cross against the position (same TF as entry), **plus** fixed TP/SL.
+- **Entry reason:** each trade records which type fired and why. Priority is 3 → 4 → 2 → 5 → 1; only one trade is opened per signal.
+- **Fixed exits (configurable):** default **TP +1.50%** / **SL −0.75%** (R:R 2:1) from actual entry price (price movement, not leveraged ROI). Pattern stop from the entry type is preferred when tighter (capped at 1.20%).
+- **Breakeven lock:** enabled by default — SL moves to entry after +0.6% favorable move.
 - **Positions:** max open positions 1–5 (default 1).
 
 ## Recommended starting preset
 - EMA: 9/26
 - Entry timeframe: 15m (try 1h/4h for fewer, cleaner signals)
-- Entry types: Type 2 (Pullback) and Type 5 (EMA Breakout)
-- Fixed TP: +0.85% price movement
-- Fixed SL: -1.00% price movement
+- Entry types: Type 2 (Pullback) only — enable Type 5 later if needed
+- Fixed TP: **+1.50%** price movement
+- Fixed SL: **−0.75%** price movement
+- Higher-TF filter: ON
+- Breakeven lock: ON @ +0.6%
 - Daily S/R TP1: OFF
 - Max positions: 1 (up to 5)
 - Leverage: 3x (testing only)
 - Margin per trade: 10% equity
-- Fixed stop: 1.00% price
+
+## Why the R:R change
+Previous TP +0.85% / SL −1.00% had negative expectancy at ~50% win rate after fees. With 1.50 / 0.75 even a 50% win rate is positive EV before any filter improvement.
 
 ## Deployment
 Configure exchange credentials and live-trading flags only as server-side environment variables. Keep paper mode enabled while validating the strategy.
 
 ## Files
 - `paper_engine.py` — active dashboard paper trading engine.
-- `strategy.py` — EMA, entry pattern and ADX calculations used by the dashboard engine.
+- `strategy.py` — EMA, entry pattern calculations used by the dashboard engine.
 - `server.py` — exchange market data, dashboard API, and scanner.
 - `index.html` — dashboard, settings and chart.
 

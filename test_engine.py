@@ -20,14 +20,15 @@ class HybridStrategyTests(unittest.TestCase):
     def test_fixed_settings_ignore_legacy_gate_tp_and_multiple_positions(self):
         cur = pe._defaults()
         updated = pe.clean_settings({"gate": "strict", "max_positions": 5, "rr": 3, "lock": True,
-                                     "exit_tf": "5m", "leverage": 3, "margin_pct": 10, "sl_pct": 1}, cur)
+                                     "exit_tf": "5m", "leverage": 3, "margin_pct": 10, "sl_pct": 1, "tp_pct": 1.5}, cur)
         self.assertEqual(updated["gate"], "ema_hybrid")
         self.assertEqual(updated["max_positions"], 5)
         self.assertEqual(updated["timeframe"], "15m")
         with self.assertRaises(ValueError):
             pe.clean_settings({"max_positions": 9, "leverage": 3, "margin_pct": 10, "sl_pct": 1}, cur)
-        self.assertEqual(updated["rr"], 0)
-        self.assertFalse(updated["lock"])
+        # R:R is now derived from tp/sl; lock is user-configurable (default True)
+        self.assertAlmostEqual(updated["rr"], 1.5)
+        self.assertTrue(updated["lock"])
         self.assertEqual(updated["exit_tf"], "15m")
 
     def test_paper_state_survives_process_cache_reload(self):
@@ -76,9 +77,11 @@ class HybridStrategyTests(unittest.TestCase):
         self.assertAlmostEqual(pe.min_stop(100, 99.9, 1), 99.6)
         d = pe._blank()
         pos = pe._open(d, "okx", "LOCK", "short", 100, 50, 3, 0, 100.5, "bot", ["t"])
-        pe.MARKS[("okx", "LOCK")] = 99.4
+        # 0.7% favorable for short (past default lock_at 0.6%) — avoid float edge at exactly 0.6%
+        pe.MARKS[("okx", "LOCK")] = 99.3
         pe._apply_exits(d)
         self.assertEqual(pos["stopLoss"], 100)
+        self.assertTrue(pos.get("locked"))
         self.assertEqual(len(d["positions"]), 1)
 
     def test_custom_ema_is_saved_and_validated(self):
@@ -106,7 +109,8 @@ class HybridStrategyTests(unittest.TestCase):
             pe._fetch, pe.CTX["make_exchange"] = old
         self.assertTrue(a["ready"])
         self.assertEqual(a["blockers"], [])
-        self.assertAlmostEqual(a["sl"], a["price"] * (1 - 0.01))
+        # Default SL 0.75%; pattern SL may be tighter — must be within max pattern cap
+        self.assertLessEqual(abs(a["sl"] - a["price"]) / a["price"] * 100, pe.MAX_PATTERN_SL_PCT + 1e-9)
 
     def test_ema_breakout_both_directions_and_is_default(self):
         import strategy
@@ -116,26 +120,29 @@ class HybridStrategyTests(unittest.TestCase):
             c.append([40, 100, max(100, 100 + sign * 2), min(100, 100 + sign * 2), 100 + sign * 2, 1])
             self.assertEqual(strategy.signal(c, [5])[:2], (sign, 5))
         self.assertIsNone(strategy.signal(c[:-1], [5]))
-        self.assertEqual(pe._defaults()["types"], [2, 5])
+        self.assertEqual(pe._defaults()["types"], [2])  # Type 2 only by default (audit)
         self.assertEqual(pe._defaults()["timeframe"], "15m")
         self.assertEqual(pe._settings({"settings": {"types": [2, 4]}})["types"], [2, 4])  # keeps user types
 
 
-    def test_fixed_bot_brackets_are_085_percent_tp_and_1_percent_sl(self):
+    def test_default_brackets_are_150_percent_tp_and_075_percent_sl(self):
         for direction in (1, -1):
             entry = 100.0
-            tp = entry * (1 + direction * pe.FIXED_TP_PCT / 100.0)
-            sl = entry * (1 - direction * pe.FIXED_SL_PCT / 100.0)
+            tp = entry * (1 + direction * pe.DEFAULT_TP_PCT / 100.0)
+            sl = entry * (1 - direction * pe.DEFAULT_SL_PCT / 100.0)
             if direction == 1:
-                self.assertAlmostEqual(tp, 100.85)
-                self.assertAlmostEqual(sl, 99.0)
+                self.assertAlmostEqual(tp, 101.50)
+                self.assertAlmostEqual(sl, 99.25)
             else:
-                self.assertAlmostEqual(tp, 99.15)
-                self.assertAlmostEqual(sl, 101.0)
-        forced = pe.clean_settings({"sl_pct": 0.8, "leverage": 3, "margin_pct": 10}, pe._defaults())
-        self.assertEqual(forced["sl_pct"], 1.0)
-        self.assertEqual(forced["tp_pct"], 0.85)
+                self.assertAlmostEqual(tp, 98.50)
+                self.assertAlmostEqual(sl, 100.75)
+        # TP/SL are now configurable — user values are kept
+        forced = pe.clean_settings({"sl_pct": 0.8, "tp_pct": 1.6, "leverage": 3, "margin_pct": 10}, pe._defaults())
+        self.assertEqual(forced["sl_pct"], 0.8)
+        self.assertEqual(forced["tp_pct"], 1.6)
+        self.assertAlmostEqual(forced["rr"], 2.0)
         self.assertFalse(forced["tp1"])
+        self.assertTrue(forced["lock"])
 
     def test_manual_take_profit_closes_both_sides(self):
         for side, tp, mark in (("long", 105, 106), ("short", 95, 94)):

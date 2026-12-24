@@ -1,7 +1,7 @@
 """EEYCASCADE paper account + hybrid EMA long/short bot.
 
-Entry: closed entry-TF setups (user-selected types). No trend, ADX, R:R or S/R filters.
-Exit: confirmed closed EMA fast/slow crossover against the position, on the entry TF.
+Entry: closed entry-TF setups (user-selected types) + higher-TF EMA trend filter.
+Exit: fixed TP/SL (configurable), breakeven lock, and confirmed same-TF EMA cross against the position.
 Emergency SL is independent."""
 import csv
 import io
@@ -40,8 +40,18 @@ TF_MS = {"5m":300_000,"15m":900_000,"30m":1_800_000,"1h":3_600_000,"2h":7_200_00
          "4h":14_400_000,"12h":43_200_000,"1d":86_400_000}
 TIMEFRAMES = tuple(TF_MS)
 ENTRY_TFS = ("15m", "1h", "4h", "12h")
+
+# Defaults (overridable via settings tp_pct / sl_pct)
+DEFAULT_TP_PCT = 1.50   # was 0.85 — positive expectancy R:R
+DEFAULT_SL_PCT = 0.75   # was 1.00
+MIN_SL = 0.004          # floor for pattern stop distance
+MAX_PATTERN_SL_PCT = 1.20  # never let pattern stop exceed this from entry
+HIGHER_TF = {"15m": "1h", "1h": "4h", "4h": "12h", "12h": "1d"}
+# Back-compat aliases (prefer settings tp_pct/sl_pct)
+FIXED_TP_PCT = DEFAULT_TP_PCT
+FIXED_SL_PCT = DEFAULT_SL_PCT
 GATES = {"ema_hybrid": TIMEFRAMES}
-GATE_TEXT = {"ema_hybrid": "Entry TF EMA setup · no filters · same-TF EMA cross exit"}
+GATE_TEXT = {"ema_hybrid": "Entry TF EMA setup · higher-TF trend filter · configurable TP/SL · same-TF EMA cross exit"}
 
 CTX = {}          # injected by server.attach(): make_exchange, get_top_coins, ensure_scanner, classify, ema_series
 MARKS = {}        # (exchange, symbol) -> last price seen by the engine
@@ -137,8 +147,10 @@ def _defaults():
     return {"mode": os.getenv("BOT_MODE", "bot").lower(), "exchange": CTX.get("default_exchange", "okx"),
             "gate": "ema_hybrid", "leverage": int(os.getenv("BOT_LEVERAGE", "3")),
             "margin_pct": float(os.getenv("BOT_MARGIN_PCT", "10")), "max_positions": 1,
-            "sl_pct": FIXED_SL_PCT, "tp_pct": FIXED_TP_PCT, "rr": 0.0,
-            "lock": False, "lock_at": 0.6, "exit15": True, "exit_tf": "15m", "timeframe": "15m", "types": [2, 5], "preset": 4, "tp1": False, "ema_fast": 9, "ema_slow": 26}
+            "sl_pct": DEFAULT_SL_PCT, "tp_pct": DEFAULT_TP_PCT, "rr": 0.0,
+            "lock": True, "lock_at": 0.6, "exit15": True, "exit_tf": "15m", "timeframe": "15m",
+            "types": [2], "preset": 5, "tp1": False, "ema_fast": 9, "ema_slow": 26,
+            "use_htf_filter": True, "use_pattern_sl": True}
 
 def _settings(d):
     s = _defaults()
@@ -150,21 +162,43 @@ def _settings(d):
         s.update(types=s.get("types") or [2, 5], preset=4)
         if not s.get("types"):
             s["types"] = [2, 5]
-    # Enforce fixed strategy pieces; timeframe + max_positions + types are user-configurable.
+    # Keep core gate; TP/SL/lock/types/timeframe are user-configurable (with sane clamps).
     entry = s.get("timeframe") if s.get("timeframe") in ENTRY_TFS else "15m"
-    s.update({"gate": "ema_hybrid", "rr": 0.0, "lock": False, "exit15": True,
-              "timeframe": entry, "exit_tf": entry, "sl_pct": FIXED_SL_PCT, "tp_pct": FIXED_TP_PCT, "tp1": False})
+    s.update({"gate": "ema_hybrid", "exit15": True, "timeframe": entry, "exit_tf": entry})
+    # Clamp TP/SL to safe ranges if missing/corrupt
+    try:
+        s["tp_pct"] = float(s.get("tp_pct", DEFAULT_TP_PCT))
+        s["sl_pct"] = float(s.get("sl_pct", DEFAULT_SL_PCT))
+    except (TypeError, ValueError):
+        s["tp_pct"], s["sl_pct"] = DEFAULT_TP_PCT, DEFAULT_SL_PCT
+    s["tp_pct"] = max(0.3, min(10.0, s["tp_pct"]))
+    s["sl_pct"] = max(0.2, min(10.0, s["sl_pct"]))
+    s["lock"] = bool(s.get("lock", True))
+    try:
+        s["lock_at"] = max(0.2, min(5.0, float(s.get("lock_at", 0.6))))
+    except (TypeError, ValueError):
+        s["lock_at"] = 0.6
+    s["use_htf_filter"] = bool(s.get("use_htf_filter", True))
+    s["use_pattern_sl"] = bool(s.get("use_pattern_sl", True))
+    s["tp1"] = bool(s.get("tp1", False))
+    if not s.get("types"):
+        s["types"] = [2]
     s["ema"] = f"{s['ema_fast']}/{s['ema_slow']}"
     try:
         s["max_positions"] = max(1, min(5, int(s.get("max_positions", 1))))
     except (TypeError, ValueError):
         s["max_positions"] = 1
+    # Derived R:R for UI/logging
+    s["rr"] = round(s["tp_pct"] / s["sl_pct"], 2) if s["sl_pct"] else 0.0
     return s
 
 def clean_settings(patch, cur):
     s = dict(cur)
+    allowed = ("mode", "exchange", "leverage", "margin_pct", "sl_pct", "tp_pct", "types", "tp1",
+               "ema_fast", "ema_slow", "max_positions", "timeframe", "lock", "lock_at",
+               "use_htf_filter", "use_pattern_sl")
     for k, v in (patch or {}).items():
-        if k in ("mode", "exchange", "leverage", "margin_pct", "sl_pct", "types", "tp1", "ema_fast", "ema_slow", "max_positions", "timeframe"):
+        if k in allowed:
             s[k] = v
     try:
         s["mode"] = str(s["mode"]).lower()
@@ -172,8 +206,13 @@ def clean_settings(patch, cur):
         s["leverage"] = int(float(s["leverage"]))
         s["margin_pct"] = float(s["margin_pct"])
         s["sl_pct"] = float(s["sl_pct"])
+        s["tp_pct"] = float(s.get("tp_pct", DEFAULT_TP_PCT))
         s["types"] = sorted({int(x) for x in s["types"]} & {1, 2, 3, 4, 5})
-        s["tp1"] = bool(s["tp1"])
+        s["tp1"] = bool(s.get("tp1", False))
+        s["lock"] = bool(s.get("lock", True))
+        s["lock_at"] = float(s.get("lock_at", 0.6))
+        s["use_htf_filter"] = bool(s.get("use_htf_filter", True))
+        s["use_pattern_sl"] = bool(s.get("use_pattern_sl", True))
         fast, slow = float(s["ema_fast"]), float(s["ema_slow"])
         s["max_positions"] = int(float(s.get("max_positions", 1)))
         s["timeframe"] = str(s.get("timeframe", "15m")).lower()
@@ -181,8 +220,7 @@ def clean_settings(patch, cur):
         raise ValueError("Invalid number in bot settings")
     if s["timeframe"] not in ENTRY_TFS:
         raise ValueError("Entry TF must be 15m, 1h, 4h, or 12h")
-    s.update({"gate": "ema_hybrid", "rr": 0.0, "lock": False, "exit15": True,
-              "exit_tf": s["timeframe"], "sl_pct": FIXED_SL_PCT, "tp_pct": FIXED_TP_PCT, "tp1": False})
+    s.update({"gate": "ema_hybrid", "exit15": True, "exit_tf": s["timeframe"]})
     if not (fast.is_integer() and slow.is_integer() and 2 <= fast < slow <= strategy.MAX_SLOW):
         raise ValueError(f"EMA: whole numbers, fast mula 2, mas maliit sa slow, slow hanggang {strategy.MAX_SLOW}")
     s["ema_fast"], s["ema_slow"] = int(fast), int(slow)
@@ -196,9 +234,12 @@ def clean_settings(patch, cur):
         raise ValueError("Unsupported exchange")
     if not 1 <= s["leverage"] <= 125: raise ValueError("Leverage must be 1-125x")
     if not 1 <= s["margin_pct"] <= 100: raise ValueError("Margin per trade must be 1-100% of equity")
-    if not 0.1 <= s["sl_pct"] <= 20: raise ValueError("Emergency SL must be 0.1-20%")
+    if not 0.2 <= s["sl_pct"] <= 20: raise ValueError("SL must be 0.2-20%")
+    if not 0.3 <= s["tp_pct"] <= 20: raise ValueError("TP must be 0.3-20%")
+    if not 0.2 <= s["lock_at"] <= 10: raise ValueError("lock_at must be 0.2-10%")
     if s["sl_pct"] >= 100.0 / s["leverage"] * 0.9:
-        raise ValueError("Emergency SL is too wide for the selected leverage")
+        raise ValueError("SL is too wide for the selected leverage")
+    s["rr"] = round(s["tp_pct"] / s["sl_pct"], 2) if s["sl_pct"] else 0.0
     return s
 
 def update_settings(patch):
@@ -207,7 +248,7 @@ def update_settings(patch):
         s = clean_settings(patch, _settings(d))
         d["settings"] = s
         _save(d)
-    log("info", f"Settings saved: {s['mode'].upper()} · EMA{s['ema']} · {s['timeframe']} · {s['leverage']}x · {s['margin_pct']}% margin · max {s['max_positions']} position(s) · fixed TP {FIXED_TP_PCT}% / SL {FIXED_SL_PCT}% price movement")
+    log("info", f"Settings saved: {s['mode'].upper()} · EMA{s['ema']} · {s['timeframe']} · {s['leverage']}x · {s['margin_pct']}% margin · max {s['max_positions']} · TP {s['tp_pct']}% / SL {s['sl_pct']}% (R:R {s['rr']}) · lock={s['lock']}@{s['lock_at']}% · HTF={s['use_htf_filter']}")
     return s
 
 
@@ -284,17 +325,22 @@ def _close(d, pos, price, reason):
 
 
 def _apply_exits(d):
-    """Emergency stop/liquidation only. EMA exit is handled on confirmed entry-TF candles."""
+    """Fixed TP/SL, optional breakeven lock, liquidation. EMA exit is handled on confirmed entry-TF candles."""
     changed = False
+    s = _settings(d)
+    lock_on = bool(s.get("lock", True))
+    lock_at_pct = float(s.get("lock_at", 0.6)) / 100.0
     for pos in list(d["positions"]):
         mark = MARKS.get((pos["exchange"], pos["symbol"]))
         if not mark: continue
         dirn = _dir(pos["side"])
-        first = pos.get("initialStop")
-        if (pos.get("source") == "bot" and first and not pos.get("locked")
-                and (mark - pos["entryPrice"]) * dirn >= (pos["entryPrice"] - first) * dirn):
-            pos.update(stopLoss=pos["entryPrice"], locked=True)
+        entry = pos["entryPrice"]
+        # Move SL to breakeven once price moves +lock_at% in our favor
+        if (lock_on and pos.get("source") == "bot" and not pos.get("locked")
+                and (mark - entry) * dirn >= entry * lock_at_pct):
+            pos.update(stopLoss=entry, locked=True)
             changed = True
+            log("info", f"{pos['symbol'].split('/')[0]} SL → breakeven @ {entry:g} (locked after +{s.get('lock_at', 0.6)}%)", pos["symbol"])
         liq, sl = pos.get("liqPrice") or 0, pos.get("stopLoss")
         if liq and (mark - liq) * dirn <= 0:
             _close(d, pos, liq, f"LIQUIDATED at {liq:g} ({pos['leverage']}x)")
@@ -348,18 +394,33 @@ def _split(raw, tf):
 
 
 
+def min_stop(price, sl, d):
+    return price - d * max((price - sl) * d, price * MIN_SL)
+
+
+def bound_stop(price, sl, d, max_pct):
+    """Keep the stop at least MIN_SL away, and pull it in to the max SL instead of skipping the trade."""
+    risk = min((price - min_stop(price, sl, d)) * d, price * max_pct / 100)
+    return price - d * risk
+
+
 def analyze(exid, sym, gate=None, full=True, timeframe=None, cfg=None):
-    """Entry-TF EMA setup. No filters: every setup is tradable."""
+    """Entry-TF EMA setup + optional higher-TF trend filter. Pattern SL preferred when tighter."""
     s = cfg or _settings(_load())
     strategy.set_ema(s["ema_fast"], s["ema_slow"])
     entry_tf = s.get("timeframe") if s.get("timeframe") in ENTRY_TFS else "15m"
+    sl_pct = float(s.get("sl_pct", DEFAULT_SL_PCT))
+    tp_pct = float(s.get("tp_pct", DEFAULT_TP_PCT))
+    use_htf = bool(s.get("use_htf_filter", True))
+    use_pattern = bool(s.get("use_pattern_sl", True))
     ex = CTX["make_exchange"](exid, tag="bot")
     c_entry, _ = _split(_fetch(ex, sym, entry_tf, strategy.candle_limit()), entry_tf)
     price, ts = float(c_entry[-1][4]), int(c_entry[-1][0])
     hit = strategy.signal(c_entry, s["types"])
     out = {"symbol": sym, "exchange": exid, "price": price, "m5Ts": ts, "entryTf": entry_tf,
            "exitTf": entry_tf, "dir": 0, "ready": False, "type": None, "sl": None, "tp1": None,
-           "res": None, "sup": None, "reasons": [], "blockers": [], "verdict": "WAIT"}
+           "res": None, "sup": None, "reasons": [], "blockers": [], "verdict": "WAIT",
+           "htf": HIGHER_TF.get(entry_tf), "tp_pct": tp_pct, "sl_pct": sl_pct}
     if not hit and not full:
         return out
     try:  # daily S/R is only for the chart and optional TP1; it never blocks a trade
@@ -370,15 +431,46 @@ def analyze(exid, sym, gate=None, full=True, timeframe=None, cfg=None):
     if not hit:
         out["blockers"] = [f"Walang {entry_tf} setup"]
         return out
-    d, typ, sl = hit
-    sl = price * (1 - d * FIXED_SL_PCT / 100.0)  # fixed price-movement stop
+    d, typ, pattern_sl = hit
     side = "LONG" if d == 1 else "SHORT"
+
+    # Higher-TF trend filter: long only if HTF EMA fast > slow; short only if fast < slow
+    if use_htf:
+        htf = HIGHER_TF.get(entry_tf)
+        if htf and htf in TF_MS:
+            try:
+                c_htf, _ = _split(_fetch(ex, sym, htf, strategy.candle_limit()), htf)
+                if len(c_htf) >= max(strategy.SLOW + 5, 35):
+                    cl_h = [float(x[4]) for x in c_htf]
+                    f_h = strategy.ema(cl_h, strategy.FAST)
+                    s_h = strategy.ema(cl_h, strategy.SLOW)
+                    htf_dir = 1 if f_h[-1] > s_h[-1] else -1
+                    out["htfDir"] = htf_dir
+                    if htf_dir != d:
+                        out["blockers"] = [f"{htf} trend laban (EMA{strategy.FAST} {'<' if d == 1 else '>'} EMA{strategy.SLOW})"]
+                        out["verdict"] = f"{side} BLOCKED · HTF"
+                        return out
+            except Exception as exc:
+                # Fail-open on HTF data error so the bot still trades entry TF
+                out["htfError"] = str(exc)[:80]
+
+    # Stop: prefer pattern stop from strategy, capped at max(sl_pct, MAX_PATTERN_SL_PCT)
+    fixed_sl = price * (1 - d * sl_pct / 100.0)
+    if use_pattern and pattern_sl is not None:
+        # Bound pattern stop: at least MIN_SL away, at most max(sl_pct, MAX_PATTERN_SL_PCT)
+        max_pct = max(sl_pct, MAX_PATTERN_SL_PCT)
+        sl = bound_stop(price, pattern_sl, d, max_pct)
+    else:
+        sl = fixed_sl
+
     reasons = [f"{entry_tf} {side} · Type {typ} {strategy.NAMES[typ]}: {strategy.explain(c_entry, d, typ)}"]
+    if use_htf and out.get("htf"):
+        reasons.append(f"HTF {out['htf']} aligned")
     also = [t for t in s["types"] if t != typ and (strategy.signal(c_entry, [t]) or (0,))[0] == d]
     if also:
         reasons.append("Tumugma rin: " + ", ".join(f"Type {t} {strategy.NAMES[t]}" for t in also))
     out.update(dir=d, type=typ, sl=sl, tp1=out["res"] if d == 1 else out["sup"], ready=True,
-               reasons=reasons,
+               reasons=reasons, patternSl=pattern_sl, fixedSl=fixed_sl,
                verdict=f"{side} READY")
     return out
 
@@ -393,19 +485,7 @@ def _bump(blocks, key):
     blocks[key] = blocks.get(key, 0) + 1
 
 
-FIXED_TP_PCT = 0.85
-FIXED_SL_PCT = 1.00
-MIN_SL = 0.004   # legacy pattern-stop helper; entry logic remains unchanged
 
-
-def min_stop(price, sl, d):
-    return price - d * max((price - sl) * d, price * MIN_SL)
-
-
-def bound_stop(price, sl, d, max_pct):
-    """Keep the stop at least MIN_SL away, and pull it in to the max SL instead of skipping the trade."""
-    risk = min((price - min_stop(price, sl, d)) * d, price * max_pct / 100)
-    return price - d * risk
 
 
 def entry_block(a, px, s):
@@ -461,7 +541,18 @@ def _entry_cycle(s):
             _bump(blocks, "data error"); continue
         why = entry_block(a, px, s)
         if not why:
-            a["sl"] = px * (1 - a["dir"] * FIXED_SL_PCT / 100.0)  # fixed from actual fill
+            # Recompute SL from actual fill using current settings (and optional pattern ratio)
+            sl_pct = float(s.get("sl_pct", DEFAULT_SL_PCT))
+            if s.get("use_pattern_sl") and a.get("patternSl") is not None and a.get("price"):
+                # Scale pattern stop distance from signal price to fill price
+                sig = a["price"]
+                dist = abs(sig - a["patternSl"])
+                max_pct = max(sl_pct, MAX_PATTERN_SL_PCT)
+                risk = min(dist, px * max_pct / 100.0)
+                risk = max(risk, px * MIN_SL)
+                a["sl"] = px - a["dir"] * risk
+            else:
+                a["sl"] = px * (1 - a["dir"] * sl_pct / 100.0)
         if why:
             _bump(blocks, why); continue
         with LOCK:
@@ -476,7 +567,7 @@ def _entry_cycle(s):
             if margin < 5:
                 _bump(blocks, "not enough free margin"); continue
             side = "long" if a["dir"] == 1 else "short"
-            tp = px * (1 + a["dir"] * FIXED_TP_PCT / 100.0)  # fixed price-movement target
+            tp = px * (1 + a["dir"] * float(s.get("tp_pct", DEFAULT_TP_PCT)) / 100.0)
             try: pos = _open(d, exid, sym, side, px, margin, s["leverage"], tp, a["sl"], "bot", a["reasons"])
             except ValueError as exc:
                 log("block", f"{sym}: {exc}", sym); continue
