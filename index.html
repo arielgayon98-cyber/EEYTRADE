@@ -628,7 +628,7 @@ html.eey .ipanel,html.eey .aiover{background:#fffffff5;border-color:#e3e6ee;box-
  </div>
  <div class="cex-exec-banner" id="cex-exec-banner"><span>✋ MANUAL MODE · Bot entries paused</span><button type="button" class="chip" id="cex-resume-bot" style="height:24px;font-size:11px">Resume Bot</button></div>
  <div class="chartwrap"><div class="legend" id="legend"></div><div id="tbeschart"></div><div class="charterr" id="charterr"></div><div class="ctools"><button id="cz-out" aria-label="Zoom out">−</button><button id="cz-in" aria-label="Zoom in">+</button><button id="cz-reset" aria-label="Reset zoom">⟲</button><button id="cfull" aria-label="Full view">⤢</button></div></div>
- <div class="help" style="margin:6px 2px 0"><span id="emahelp">EMA 4 / EMA 8</span> · dashed lines are daily resistance / support · 1H + 5M live trend · 1M pullback/breakout entry · TP/SL exit only.</div>
+ <div class="help" style="margin:6px 2px 0"><span id="emahelp">EMA 4 / EMA 8</span> · dashed lines are daily resistance / support · 1H + 5M live trend · 1M fresh cross entry · TP/SL exit only.</div>
  <div class="ts-backdrop" id="ts-backdrop"></div>
  <section class="card tpanel" id="tradepanel">
   <div class="tphead"><div><h2>Trade <span id="tp-sym">BTC/USDT</span></h2><small id="tp-mode"></small></div><div><div class="tpprice" id="tp-price">-</div><small class="muted" id="tp-avail" style="display:block;text-align:right;margin-top:2px"></small></div><button type="button" id="tp-close" aria-label="Close">✕</button></div>
@@ -671,10 +671,9 @@ html.eey .ipanel,html.eey .aiover{background:#fffffff5;border-color:#e3e6ee;box-
  <div class="grouphead"><span>Bot · EMA <span class="emapair">4/8</span> Hybrid</span></div>
  <section class="card" id="botform">
   <div class="strat"><div class="srow"><span>Built in</span><b>EMA 4 / EMA 8 · 1H + 5M live · 1M entry</b></div></div>
-  <div class="tplab">Entry types</div>
+  <div class="tplab">Entry</div>
   <div class="strat">
-   <label class="srow"><span>Pullback &amp; Bounce</span><input type="checkbox" class="btype" value="2"></label>
-   <label class="srow"><span>EMA <span class="emapair">4/8</span> Breakout</span><input type="checkbox" class="btype" value="5"></label>
+   <div class="srow"><span>1M trigger</span><b>Fresh EMA <span class="emapair">4/8</span> cross</b></div>
    <div class="srow"><span>Fixed Take Profit</span><b class="green">+0.85% price</b></div>
   </div>
   <div class="tplab">Leverage (x)</div><input class="input" id="blev" inputmode="numeric">
@@ -683,7 +682,7 @@ html.eey .ipanel,html.eey .aiover{background:#fffffff5;border-color:#e3e6ee;box-
   <div class="tplab">Max open positions (1–5)</div><input class="input" id="bmax" inputmode="numeric" min="1" max="5">
   <button class="btn ghost" id="brec" style="width:100%;margin-top:12px">⭐ Use recommended settings</button>
   <button class="btn" id="bsave" style="width:100%;margin-top:12px">Save bot settings</button>
-  <p class="help">1H and 5M (live) must agree; the 1M setup triggers the entry. Bot scans the top 30 coins by volume. Exit is TP 0.85% or SL 1.00% price movement only. Max 1–5 positions.</p>
+  <p class="help">1H and 5M (live) must agree; a fresh 1M EMA cross triggers the entry. Bot scans the top 30 coins by volume. Exit is TP 0.85% or SL 1.00% price movement only. Max 1–5 positions.</p>
  </section>
  <div class="grouphead"><span>Records</span></div>
  <section class="card"><a class="btn" style="display:block;text-align:center;text-decoration:none" href="/api/records.csv" download>Download trades (CSV)</a>
@@ -808,7 +807,7 @@ function renderBot(){
  $('botsummary').innerHTML=sr('Strategy',`EMA ${esc(s.ema)} Hybrid · ${etf} entry · ${s.types.map(t=>TYPE[t]).join(' + ')}`)+sr('Trend filter','1H + 5M live')+sr('Mode',s.mode==='bot'?'Bot Auto':'Manual')+sr('Positions',`Max ${s.max_positions||1}`)+sr('Position exit','TP/SL only')+sr('Risk / exits',`${s.leverage}x · ${s.margin_pct}% · TP +0.85% / SL -1.00% price`)+sr('Scanner',st.error?`<span class="red">${esc(st.error)}</span>`:`${esc(st.state)} · cycle ${st.cycle}`)+(blocks?sr('Blocked',esc(blocks)):'');
  document.querySelectorAll('#cex-exec-mode button').forEach(b=>b.classList.toggle('active',b.dataset.exec===s.mode));
  $('cex-exec-banner').classList.toggle('show',s.mode==='manual');
- if(!formDirty){document.querySelectorAll('.btype').forEach(x=>x.checked=s.types.includes(+x.value));$('blev').value=s.leverage;$('bmar').value=s.margin_pct;$('bsl').value=s.sl_pct;if($('bmax'))$('bmax').value=s.max_positions||1}
+ if(!formDirty){$('blev').value=s.leverage;$('bmar').value=s.margin_pct;$('bsl').value=s.sl_pct;if($('bmax'))$('bmax').value=s.max_positions||1}
  if(lev==null)setLev(s.leverage,false)}
 function renderCascade(){
  const a=casc;if(!a){$('cascade').innerHTML='<div class="empty">Loading…</div>';return}
@@ -822,7 +821,7 @@ function renderCascade(){
 
 /* ---------- chart ---------- */
 let chart,cs,vs,fs,ss,srLines=[],chartKey='';
-const TYPE={2:'Pullback',5:'EMA Breakout'};
+const TYPE={1:'Fresh EMA Cross'};
 const TFS=['5m','15m','30m','1h','2h','4h'],TZ=-new Date().getTimezoneOffset()*60;
 const isLight=()=>document.documentElement.classList.contains('eey');
 const theme=()=>isLight()?{bg:'#fcfcfa',tx:'#8a8f9c',grid:'#e9eaee',up:'#0a9d63',dn:'#ee3f63',fast:'#e9a530',slow:'#4f6fe8'}:{bg:'#0a0f18',tx:'#7f8ca2',grid:'#182130',up:'#2fe0b0',dn:'#ff5a7a',fast:'#e9bd67',slow:'#6f91ff'};
@@ -923,8 +922,8 @@ $('cex-resume-bot').onclick=()=>saveSettings({mode:'bot'});
 const syncAcct=()=>document.querySelectorAll('#acctseg button').forEach(b=>b.classList.toggle('active',b.dataset.acct===acct));
 $('acctseg').onclick=e=>{const b=e.target.closest('button');if(!b)return;acct=b.dataset.acct;store.set('acct',acct);live=null;liveErr='';$('tp-margin').value='';syncAcct();renderAccount();loadAccount()};
 $('botform').addEventListener('input',()=>formDirty=true);
-$('bsave').onclick=()=>saveSettings({types:[...document.querySelectorAll('.btype:checked')].map(x=>+x.value),leverage:$('blev').value,margin_pct:$('bmar').value,sl_pct:$('bsl').value,max_positions:$('bmax').value,timeframe:$('btf').value});
-$('brec').onclick=()=>saveSettings({types:[2,5],leverage:3,margin_pct:10,sl_pct:1.0,max_positions:1});
+$('bsave').onclick=()=>saveSettings({leverage:$('blev').value,margin_pct:$('bmar').value,sl_pct:$('bsl').value,max_positions:$('bmax').value});
+$('brec').onclick=()=>saveSettings({leverage:3,margin_pct:10,sl_pct:1.0,max_positions:1});
 $('exsel').onchange=async e=>{const next=e.target.value;if(!await saveSettings({exchange:next})){e.target.value=exchange;return}exchange=next;store.set('exchange',next);coins=[];candles=[];casc=null;scan=null;live=null;loadCoins();refreshTab()};
 $('resetpaper').onclick=async()=>{if(!confirm('Reset the paper account? All paper trades will be erased.'))return;try{await api('/api/paper/reset',{});toast('Paper account reset');await syncBackup();loadAccount()}catch(e){toast(e.message)}};
 $('themebtn').onclick=()=>{const l=document.documentElement.classList.toggle('eey');try{localStorage.setItem('eey_theme',l?'light':'dark')}catch(e){}$('themebtn').textContent=l?'☾':'☀';styleChart()};

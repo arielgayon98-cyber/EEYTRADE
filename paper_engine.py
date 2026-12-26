@@ -1,7 +1,7 @@
 """EEYCASCADE paper account + hybrid EMA long/short bot.
 
 Direction: live EMA4/EMA8 on 1H (main) and 5M (alignment); both must agree.
-Entry: closed 1M candles, EMA4/EMA8 pullback or EMA breakout.
+Entry: closed 1M candles, fresh EMA4/EMA8 cross only.
 Exit: fixed TP or fixed SL only (plus liquidation, as on a real exchange)."""
 import csv
 import io
@@ -42,9 +42,9 @@ TF_MS = {"1m":60_000,"5m":300_000,"15m":900_000,"30m":1_800_000,"1h":3_600_000,"
 TIMEFRAMES = tuple(TF_MS)
 TREND_TF, ALIGN_TF, ENTRY_TF = "1h", "5m", "1m"
 DIR_NAME = {1: "LONG", -1: "SHORT", 0: "NEUTRAL"}
-ENTRY_TYPES = (2, 5)  # pullback, EMA breakout
+ENTRY_TYPES = (1,)  # fresh EMA cross
 GATES = {"ema_hybrid": TIMEFRAMES}
-GATE_TEXT = {"ema_hybrid": "1H + 5M live EMA4/8 direction · 1M pullback/breakout entry · TP/SL exit only"}
+GATE_TEXT = {"ema_hybrid": "1H + 5M live EMA4/8 direction · 1M fresh cross entry · TP/SL exit only"}
 
 CTX = {}          # injected by server.attach(): make_exchange, get_top_coins, ensure_scanner, classify, ema_series
 MARKS = {}        # (exchange, symbol) -> last price seen by the engine

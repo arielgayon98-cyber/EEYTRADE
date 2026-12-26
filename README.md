@@ -1,11 +1,11 @@
 # EEYCASCADE — Hybrid EMA Bot
 
-The dashboard paper bot trades 1M EMA4/EMA8 setups in the direction of the 1H and 5M trend. Keep it in PAPER mode while validating.
+The dashboard paper bot trades fresh 1M EMA4/EMA8 crosses in the direction of the 1H and 5M trend. Keep it in PAPER mode while validating.
 
 ## Active dashboard strategy
 - **1H main trend (live):** EMA4 above EMA8 = LONG, below = SHORT, equal = NEUTRAL. Uses the latest price; no crossover or candle close needed.
 - **5M alignment (live):** same rule; must agree with 1H.
-- **Entry trigger:** closed 1M candle, Pullback & Bounce or EMA Breakout, only in the agreed direction.
+- **Entry trigger:** fresh EMA4/8 cross on the last closed 1M candle, only in the agreed direction.
 - **EMA:** 4 and 8, built in (not editable).
 - **Filters:** only the 1H + 5M direction.
 - **Exit:** TP +0.85% or SL -1.00% from actual entry price (price movement, not leveraged ROI). No EMA cross exit, breakeven move or partial TP. Paper liquidation still applies.

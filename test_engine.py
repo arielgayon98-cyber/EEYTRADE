@@ -42,33 +42,27 @@ class HybridStrategyTests(unittest.TestCase):
         self.assertEqual(loaded["trades"][0]["id"], "persist-check")
         self.assertTrue(pe._PERSISTENCE["ok"])
 
-    def test_type2_needs_pullback_both_directions(self):
-        import strategy
-        base = [[i, 100 + i, 101.2 + i, 99.8 + i, 101 + i, 1] for i in range(40)]
-        pull = [[40, 140, 140.1, 138.9, 139, 1], [41, 139, 139.1, 137.9, 138, 1], [42, 138, 138.1, 136.9, 137, 1],
-                [43, 137, 138.7, 135.5, 138.5, 1]]
-        c = base + pull
-        self.assertEqual(strategy.signal(c, [2])[:2], (1, 2))
-        flip = [[x[0], 300 - x[1], 300 - x[3], 300 - x[2], 300 - x[4], 1] for x in c]
-        self.assertEqual(strategy.signal(flip, [2])[:2], (-1, 2))
-        self.assertIsNone(strategy.signal(base, [2]))
-
     def test_built_in_values_override_old_saved_settings(self):
         s = pe._settings({"settings": {"ema_fast": 9, "ema_slow": 26, "timeframe": "4h", "types": [1, 3, 4],
                                        "lock": True, "exit_tf": "4h"}})
-        self.assertEqual((s["ema"], s["timeframe"], s["types"]), ("4/8", "1m", [2, 5]))
-        self.assertEqual(pe._settings({"settings": {"types": [5]}})["types"], [5])
+        self.assertEqual((s["ema"], s["timeframe"], s["types"]), ("4/8", "1m", [1]))
 
-    def test_ema_breakout_both_directions_and_is_default(self):
+    def test_only_a_fresh_cross_triggers(self):
         import strategy
         for sign in (1, -1):
             c = [[i, 100, 100.2, 99.8, 100, 1] for i in range(40)]
             c.append([40, 100, max(100, 100 + sign * 2), min(100, 100 + sign * 2), 100 + sign * 2, 1])
-            self.assertEqual(strategy.signal(c, [5])[:2], (sign, 5))
-            self.assertIn("EMA8", strategy.explain(c, sign, 5))
-        self.assertIsNone(strategy.signal(c[:-1], [5]))
-        self.assertEqual(pe._defaults()["types"], [2, 5])
+            self.assertEqual(strategy.signal(c, [1])[:2], (sign, 1))
+            self.assertIn("EMA8", strategy.explain(c, sign, 1))
+            later = c + [[41, 100 + sign * 2, 103, 97, 100 + sign * 3, 1]]  # still aligned, cross is old
+            self.assertIsNone(strategy.signal(later, [1]))
+        self.assertEqual(pe._defaults()["types"], [1])
         self.assertEqual(pe._defaults()["timeframe"], "1m")
+
+    def test_leverage_and_max_positions_can_be_saved(self):
+        s = pe.update_settings({"leverage": "20", "margin_pct": "10", "max_positions": "3"})
+        self.assertEqual((s["leverage"], s["max_positions"]), (20, 3))
+        self.assertEqual(pe._settings(pe._load())["leverage"], 20)
 
     def test_only_tp_or_sl_closes_bot_position(self):
         for side, sign in (("long", 1), ("short", -1)):
