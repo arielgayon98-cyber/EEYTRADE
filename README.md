@@ -1,34 +1,25 @@
 # EEYCASCADE — Hybrid EMA Bot
 
-The dashboard paper bot uses an EMA hybrid strategy with adjustable fast/slow periods. Keep it in PAPER mode while validating.
+The dashboard paper bot trades 1M EMA4/EMA8 setups in the direction of the 1H and 5M trend. Keep it in PAPER mode while validating.
 
 ## Active dashboard strategy
-- **Entry timeframe (selectable):** 15m · 1h · 4h · 12h — closed-candle Type 2 Pullback & Bounce or Type 5 EMA Breakout.
-- **EMA:** fast and slow periods are set in Settings (default 9/26; fast from 2, slow up to 100).
-- **Filters:** none. No higher-TF trend, ADX, R:R or daily S/R blocking.
-- **Exit:** confirmed closed EMA fast/slow cross against the position that happens after entry, on the same TF as entry.
-- **Entry reason:** each trade records which type fired and why. If several types match, priority is 3, 4, 2, 5, 1 and only one trade is opened.
-- **Fixed exits:** TP +0.85% and SL -1.00% from actual entry price (price movement, not leveraged ROI). Daily S/R TP1 is disabled. EMA exit remains active as an additional exit.
+- **1H main trend (live):** EMA4 above EMA8 = LONG, below = SHORT, equal = NEUTRAL. Uses the latest price; no crossover or candle close needed.
+- **5M alignment (live):** same rule; must agree with 1H.
+- **Entry trigger:** closed 1M candle, Pullback & Bounce or EMA Breakout, only in the agreed direction.
+- **EMA:** 4 and 8, built in (not editable).
+- **Filters:** only the 1H + 5M direction.
+- **Exit:** TP +0.85% or SL -1.00% from actual entry price (price movement, not leveraged ROI). No EMA cross exit, breakeven move or partial TP. Paper liquidation still applies.
+- **Coins:** top 30 by 24h volume, all checked every cycle.
 - **Positions:** max open positions 1–5 (default 1).
 
-## Recommended starting preset
-- EMA: 9/26
-- Entry timeframe: 15m (try 1h/4h for fewer, cleaner signals)
-- Entry types: Type 2 (Pullback) and Type 5 (EMA Breakout)
-- Fixed TP: +0.85% price movement
-- Fixed SL: -1.00% price movement
-- Daily S/R TP1: OFF
-- Max positions: 1 (up to 5)
-- Leverage: 3x (testing only)
-- Margin per trade: 10% equity
-- Fixed stop: 1.00% price
-
 ## Deployment
+The dashboard keeps a backup of the paper account in the browser (every 15s while open) and restores it if the server restarts with empty files. It does not keep the bot running while a free host is asleep, and it is per browser; a persistent disk is still the reliable option.
+
 Configure exchange credentials and live-trading flags only as server-side environment variables. Keep paper mode enabled while validating the strategy.
 
 ## Files
 - `paper_engine.py` — active dashboard paper trading engine.
-- `strategy.py` — EMA, entry pattern and ADX calculations used by the dashboard engine.
+- `strategy.py` — EMA and entry pattern calculations used by the dashboard engine.
 - `server.py` — exchange market data, dashboard API, and scanner.
 - `index.html` — dashboard, settings and chart.
 

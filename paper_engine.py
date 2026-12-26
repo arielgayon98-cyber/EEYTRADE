@@ -1,11 +1,12 @@
 """EEYCASCADE paper account + hybrid EMA long/short bot.
 
-Entry: closed entry-TF setups (user-selected types). No trend, ADX, R:R or S/R filters.
-Exit: confirmed closed EMA fast/slow crossover against the position, on the entry TF.
-Emergency SL is independent."""
+Direction: live EMA4/EMA8 on 1H (main) and 5M (alignment); both must agree.
+Entry: closed 1M candles, EMA4/EMA8 pullback or EMA breakout.
+Exit: fixed TP or fixed SL only (plus liquidation, as on a real exchange)."""
 import csv
 import io
 import json
+import math
 import os
 import tempfile
 import threading
@@ -35,13 +36,15 @@ _MEM = {"d": None}   # in-memory state is authoritative; the file only survives 
 START = float(os.getenv("PAPER_START_BALANCE", "1000"))
 FEE = float(os.getenv("FEE_RATE", "0.0006"))
 POLL = max(2, int(os.getenv("BOT_POLL_SECONDS", "5")))
-EVAL_PER_CYCLE = int(os.getenv("BOT_EVAL_PER_CYCLE", "12"))
-TF_MS = {"5m":300_000,"15m":900_000,"30m":1_800_000,"1h":3_600_000,"2h":7_200_000,
+TOP_N = 30  # bot and scanner universe: top coins by 24h volume, all checked every cycle so 1M triggers are seen in time
+TF_MS = {"1m":60_000,"5m":300_000,"15m":900_000,"30m":1_800_000,"1h":3_600_000,"2h":7_200_000,
          "4h":14_400_000,"12h":43_200_000,"1d":86_400_000}
 TIMEFRAMES = tuple(TF_MS)
-ENTRY_TFS = ("15m", "1h", "4h", "12h")
+TREND_TF, ALIGN_TF, ENTRY_TF = "1h", "5m", "1m"
+DIR_NAME = {1: "LONG", -1: "SHORT", 0: "NEUTRAL"}
+ENTRY_TYPES = (2, 5)  # pullback, EMA breakout
 GATES = {"ema_hybrid": TIMEFRAMES}
-GATE_TEXT = {"ema_hybrid": "Entry TF EMA setup · no filters · same-TF EMA cross exit"}
+GATE_TEXT = {"ema_hybrid": "1H + 5M live EMA4/8 direction · 1M pullback/breakout entry · TP/SL exit only"}
 
 CTX = {}          # injected by server.attach(): make_exchange, get_top_coins, ensure_scanner, classify, ema_series
 MARKS = {}        # (exchange, symbol) -> last price seen by the engine
@@ -50,8 +53,6 @@ LOG = deque(maxlen=150)
 BOT = {"started": False, "cycle": 0, "last": 0, "state": "starting", "error": None, "live": 0,
        "scanned": 0, "total": 0, "evaluated": 0, "opened": 0, "blocks": {}, "mark_error": None}
 _last_block = {}
-_last_exit_cross = {}
-_scan_cursor = 0
 # First observation after process start is a warm-up only. This prevents a stale
 # crossover already present at boot from being treated as a brand-new entry.
 _startup_seen = set()
@@ -69,12 +70,17 @@ def log(kind, text, sym=None):
 # ------------------------------------------------------------------ state file
 def _blank():
     return {"v": 2, "start": START, "balance": START, "realized": 0.0, "fees": 0.0,
-            "positions": [], "history": [], "trades": [], "signals": {}, "settings": {}}
+            "positions": [], "history": [], "trades": [], "signals": {}, "settings": {},
+            "sid": uuid.uuid4().hex, "reset_at": 0}
 
 
 def _load():
-    if _MEM["d"] is not None:
-        return json.loads(_MEM["d"])
+    if _MEM["d"] is None:
+        _MEM["d"] = json.dumps(_read(), separators=(",", ":"))
+    return json.loads(_MEM["d"])
+
+
+def _read():
     try:
         with open(FILE, encoding="utf-8") as f:
             d = json.load(f)
@@ -138,56 +144,50 @@ def _defaults():
             "gate": "ema_hybrid", "leverage": int(os.getenv("BOT_LEVERAGE", "3")),
             "margin_pct": float(os.getenv("BOT_MARGIN_PCT", "10")), "max_positions": 1,
             "sl_pct": FIXED_SL_PCT, "tp_pct": FIXED_TP_PCT, "rr": 0.0,
-            "lock": False, "lock_at": 0.6, "exit15": True, "exit_tf": "15m", "timeframe": "15m", "types": [2, 5], "preset": 4, "tp1": False, "ema_fast": 9, "ema_slow": 26}
+            "timeframe": ENTRY_TF, "types": list(ENTRY_TYPES), "tp1": False,
+            "ema_fast": strategy.FAST, "ema_slow": strategy.SLOW}
 
 def _settings(d):
     s = _defaults()
     saved = d.get("settings") or {}
     s.update(saved)
-    if saved and saved.get("preset", 0) < 4:  # migrate to selectable entry TF preset
-        if s.get("timeframe") not in ENTRY_TFS:
-            s["timeframe"] = "15m"
-        s.update(types=s.get("types") or [2, 5], preset=4)
-        if not s.get("types"):
-            s["types"] = [2, 5]
-    # Enforce fixed strategy pieces; timeframe + max_positions + types are user-configurable.
-    entry = s.get("timeframe") if s.get("timeframe") in ENTRY_TFS else "15m"
-    s.update({"gate": "ema_hybrid", "rr": 0.0, "lock": False, "exit15": True,
-              "timeframe": entry, "exit_tf": entry, "sl_pct": FIXED_SL_PCT, "tp_pct": FIXED_TP_PCT, "tp1": False})
-    s["ema"] = f"{s['ema_fast']}/{s['ema_slow']}"
+    _fix(s)
     try:
         s["max_positions"] = max(1, min(5, int(s.get("max_positions", 1))))
     except (TypeError, ValueError):
         s["max_positions"] = 1
     return s
 
+def _fix(s):
+    """Built-in strategy values; saved settings from older versions cannot override them."""
+    try:
+        types = sorted({int(x) for x in s.get("types") or []} & set(ENTRY_TYPES))
+    except (TypeError, ValueError):
+        types = []
+    s.update({"gate": "ema_hybrid", "rr": 0.0, "timeframe": ENTRY_TF, "types": types or list(ENTRY_TYPES),
+              "ema_fast": strategy.FAST, "ema_slow": strategy.SLOW, "ema": f"{strategy.FAST}/{strategy.SLOW}",
+              "sl_pct": FIXED_SL_PCT, "tp_pct": FIXED_TP_PCT, "tp1": False})
+    for old in ("lock", "lock_at", "exit15", "exit_tf", "preset"):
+        s.pop(old, None)
+    return s
+
+
 def clean_settings(patch, cur):
     s = dict(cur)
     for k, v in (patch or {}).items():
-        if k in ("mode", "exchange", "leverage", "margin_pct", "sl_pct", "types", "tp1", "ema_fast", "ema_slow", "max_positions", "timeframe"):
+        if k in ("mode", "exchange", "leverage", "margin_pct", "types", "max_positions"):
             s[k] = v
     try:
         s["mode"] = str(s["mode"]).lower()
         s["exchange"] = str(s["exchange"]).lower()
         s["leverage"] = int(float(s["leverage"]))
         s["margin_pct"] = float(s["margin_pct"])
-        s["sl_pct"] = float(s["sl_pct"])
-        s["types"] = sorted({int(x) for x in s["types"]} & {1, 2, 3, 4, 5})
-        s["tp1"] = bool(s["tp1"])
-        fast, slow = float(s["ema_fast"]), float(s["ema_slow"])
+        s["types"] = sorted({int(x) for x in s["types"]} & set(ENTRY_TYPES))
         s["max_positions"] = int(float(s.get("max_positions", 1)))
-        s["timeframe"] = str(s.get("timeframe", "15m")).lower()
     except (TypeError, ValueError):
         raise ValueError("Invalid number in bot settings")
-    if s["timeframe"] not in ENTRY_TFS:
-        raise ValueError("Entry TF must be 15m, 1h, 4h, or 12h")
-    s.update({"gate": "ema_hybrid", "rr": 0.0, "lock": False, "exit15": True,
-              "exit_tf": s["timeframe"], "sl_pct": FIXED_SL_PCT, "tp_pct": FIXED_TP_PCT, "tp1": False})
-    if not (fast.is_integer() and slow.is_integer() and 2 <= fast < slow <= strategy.MAX_SLOW):
-        raise ValueError(f"EMA: whole numbers, fast mula 2, mas maliit sa slow, slow hanggang {strategy.MAX_SLOW}")
-    s["ema_fast"], s["ema_slow"] = int(fast), int(slow)
-    s["ema"] = f"{s['ema_fast']}/{s['ema_slow']}"
     if not s["types"]: raise ValueError("Pumili ng kahit isang entry type")
+    _fix(s)
     if not 1 <= s["max_positions"] <= 5: raise ValueError("Max positions must be 1-5")
     if s["mode"] not in ("bot", "manual"):
         raise ValueError("mode must be bot or manual")
@@ -279,36 +279,22 @@ def _close(d, pos, price, reason):
     d["trades"].append(tr)
     _event(d, "CLOSE", pos, f"{reason} · exit {price:g} · net {net:+.2f} USDT", net)
     log("exit", f"{pos['symbol'].split('/')[0]} {pos['side'].upper()} closed {net:+.2f} USDT ({tr['pnlPct']:+.1f}%) · {reason}", pos["symbol"])
-    _last_exit_cross.pop(pos["id"], None)
     return tr
 
 
 def _apply_exits(d):
-    """Emergency stop/liquidation only. EMA exit is handled on confirmed entry-TF candles."""
+    """Pure TP/SL exits, plus liquidation."""
     changed = False
     for pos in list(d["positions"]):
         mark = MARKS.get((pos["exchange"], pos["symbol"]))
         if not mark: continue
         dirn = _dir(pos["side"])
-        first = pos.get("initialStop")
-        if (pos.get("source") == "bot" and first and not pos.get("locked")
-                and (mark - pos["entryPrice"]) * dirn >= (pos["entryPrice"] - first) * dirn):
-            pos.update(stopLoss=pos["entryPrice"], locked=True)
-            changed = True
-        liq, sl = pos.get("liqPrice") or 0, pos.get("stopLoss")
+        liq, sl, tp = pos.get("liqPrice") or 0, pos.get("stopLoss"), pos.get("takeProfit")
         if liq and (mark - liq) * dirn <= 0:
             _close(d, pos, liq, f"LIQUIDATED at {liq:g} ({pos['leverage']}x)")
             changed = True
-        elif pos.get("tp1Done") is False and pos.get("takeProfit") and (mark - pos["takeProfit"]) * dirn >= 0:
-            part = dict(pos, id=pos["id"] + "-tp1", qty=pos["qty"] / 2, margin=pos["margin"] / 2,
-                        entryFee=pos.get("entryFee", 0.0) / 2)
-            _close(d, part, mark, "TP1 · 1D " + ("resistance" if dirn == 1 else "support") + " (50%)")
-            for k in ("qty", "margin", "notional", "entryFee"):
-                pos[k] /= 2
-            pos.update(tp1Done=True, stopLoss=pos["entryPrice"])
-            changed = True
-        elif pos.get("tp1Done") is None and pos.get("takeProfit") and (mark - pos["takeProfit"]) * dirn >= 0:
-            _close(d, pos, mark, f"TAKE PROFIT hit @ {pos['takeProfit']:g}")
+        elif tp and (mark - tp) * dirn >= 0:
+            _close(d, pos, mark, f"TAKE PROFIT hit @ {tp:g}")
             changed = True
         elif sl and (mark - sl) * dirn <= 0:
             _close(d, pos, mark, f"STOP LOSS hit @ {sl:g}")
@@ -348,38 +334,94 @@ def _split(raw, tf):
 
 
 
+def live_direction(ex, sym, tf, price):
+    """EMA4 vs EMA8 with the forming candle priced at the latest market price. No crossover needed."""
+    try:
+        raw = _fetch(ex, sym, tf, strategy.candle_limit())
+    except RuntimeError:  # not enough candles
+        return 0
+    bucket = _ts() // TF_MS[tf] * TF_MS[tf]
+    closes = [float(c[4]) for c in raw if c[0] < bucket] + [price]
+    if len(closes) < strategy.SLOW:
+        return 0
+    f, s = strategy.ema(closes, strategy.FAST)[-1], strategy.ema(closes, strategy.SLOW)[-1]
+    if math.isclose(f, s, rel_tol=1e-12):
+        return 0
+    return 1 if f > s else -1
+
+
+def higher_trend(ex, sym):
+    """(1H direction, 5M direction, final direction). Recalculated on every call."""
+    price = float(ex.fetch_ticker(sym).get("last") or 0)
+    if price <= 0:
+        raise RuntimeError("no live price")
+    main, align = (live_direction(ex, sym, tf, price) for tf in (TREND_TF, ALIGN_TF))
+    return main, align, main if main == align else 0
+
+
+def trend_block(main, align):
+    if not main:
+        return "1H trend NEUTRAL (pantay ang EMA o kulang ang candle)"
+    if not align:
+        return "5M NEUTRAL (pantay ang EMA o kulang ang candle)"
+    if main != align:
+        return f"Magkasalungat: 1H {DIR_NAME[main]}, 5M {DIR_NAME[align]}"
+    return None
+
+
+def account_block(d, s, exid, sym):
+    """Why the account cannot take a new bot entry on this symbol right now."""
+    if s["mode"] != "bot":
+        return "Manual mode: naka-pause ang bot"
+    if any(p["exchange"] == exid and p["symbol"] == sym for p in d["positions"]):
+        return "May bukas nang posisyon sa coin na ito"
+    if len(d["positions"]) >= s["max_positions"]:
+        return f"Puno na ang max positions ({s['max_positions']})"
+    acc = _account(d)
+    if min(acc["equity"] * s["margin_pct"] / 100.0, acc["available"]) < 5:
+        return "Kulang ang free margin"
+    return None
+
+
 def analyze(exid, sym, gate=None, full=True, timeframe=None, cfg=None):
-    """Entry-TF EMA setup. No filters: every setup is tradable."""
+    """1M EMA4/8 entry trigger, allowed only in the direction of the live 1H + 5M trend."""
     s = cfg or _settings(_load())
-    strategy.set_ema(s["ema_fast"], s["ema_slow"])
-    entry_tf = s.get("timeframe") if s.get("timeframe") in ENTRY_TFS else "15m"
     ex = CTX["make_exchange"](exid, tag="bot")
-    c_entry, _ = _split(_fetch(ex, sym, entry_tf, strategy.candle_limit()), entry_tf)
+    c_entry, _ = _split(_fetch(ex, sym, ENTRY_TF, strategy.candle_limit()), ENTRY_TF)
     price, ts = float(c_entry[-1][4]), int(c_entry[-1][0])
     hit = strategy.signal(c_entry, s["types"])
-    out = {"symbol": sym, "exchange": exid, "price": price, "m5Ts": ts, "entryTf": entry_tf,
-           "exitTf": entry_tf, "dir": 0, "ready": False, "type": None, "sl": None, "tp1": None,
-           "res": None, "sup": None, "reasons": [], "blockers": [], "verdict": "WAIT"}
+    out = {"symbol": sym, "exchange": exid, "price": price, "m5Ts": ts, "entryTf": ENTRY_TF,
+           "dir": 0, "ready": False, "type": None, "sl": None, "tp1": None,
+           "res": None, "sup": None, "reasons": [], "blockers": [], "verdict": "WAITING",
+           "h1": 0, "m5": 0, "final": 0, "trigger": "WAITING", "status": "WAITING"}
     if not hit and not full:
         return out
-    try:  # daily S/R is only for the chart and optional TP1; it never blocks a trade
+    out["h1"], out["m5"], out["final"] = higher_trend(ex, sym)
+    why = trend_block(out["h1"], out["m5"])
+    try:  # daily S/R is only shown on the chart; it never blocks a trade
         daily, _ = _daily(ex, sym)
         out["res"], out["sup"] = strategy.daily_levels(daily, price)
     except Exception:
         pass
     if not hit:
-        out["blockers"] = [f"Walang {entry_tf} setup"]
+        out["blockers"] = [why or f"Walang {ENTRY_TF} trigger"]
         return out
-    d, typ, sl = hit
+    d, typ, _ = hit
     sl = price * (1 - d * FIXED_SL_PCT / 100.0)  # fixed price-movement stop
-    side = "LONG" if d == 1 else "SHORT"
-    reasons = [f"{entry_tf} {side} · Type {typ} {strategy.NAMES[typ]}: {strategy.explain(c_entry, d, typ)}"]
+    side = DIR_NAME[d]
+    reasons = [f"1H {DIR_NAME[out['h1']]} · 5M {DIR_NAME[out['m5']]}",
+               f"{ENTRY_TF} {side} · {strategy.NAMES[typ]}: {strategy.explain(c_entry, d, typ)}"]
     also = [t for t in s["types"] if t != typ and (strategy.signal(c_entry, [t]) or (0,))[0] == d]
     if also:
-        reasons.append("Tumugma rin: " + ", ".join(f"Type {t} {strategy.NAMES[t]}" for t in also))
-    out.update(dir=d, type=typ, sl=sl, tp1=out["res"] if d == 1 else out["sup"], ready=True,
-               reasons=reasons,
-               verdict=f"{side} READY")
+        reasons.append("Tumugma rin: " + ", ".join(strategy.NAMES[t] for t in also))
+    if not why and d != out["final"]:
+        why = f"1M {side} trigger pero {DIR_NAME[out['final']]} ang final direction"
+    if not why:
+        why = account_block(_load(), s, exid, sym)
+    status = "BLOCKED" if why else "READY"
+    out.update(dir=d, type=typ, sl=sl, tp1=out["res"] if d == 1 else out["sup"], ready=not why,
+               reasons=reasons, blockers=[why] if why else [], trigger="BUY" if d == 1 else "SELL",
+               status=status, verdict=f"{side} {status}")
     return out
 
 
@@ -395,38 +437,9 @@ def _bump(blocks, key):
 
 FIXED_TP_PCT = 0.85
 FIXED_SL_PCT = 1.00
-MIN_SL = 0.004   # legacy pattern-stop helper; entry logic remains unchanged
-
-
-def min_stop(price, sl, d):
-    return price - d * max((price - sl) * d, price * MIN_SL)
-
-
-def bound_stop(price, sl, d, max_pct):
-    """Keep the stop at least MIN_SL away, and pull it in to the max SL instead of skipping the trade."""
-    risk = min((price - min_stop(price, sl, d)) * d, price * max_pct / 100)
-    return price - d * risk
-
-
-def entry_block(a, px, s):
-    """Why a signal can no longer be filled at the live price (None = OK to enter)."""
-    d, sl = a["dir"], a["sl"]
-    planned, risk = (a["price"] - sl) * d, (px - sl) * d
-    if px <= 0 or risk <= 0:
-        return "lampas na sa SL ang presyo"
-    if abs(px - a["price"]) > planned * 0.3:
-        return "nakalayo na ang presyo sa signal"
-    return None
-
-
 def _entry_cycle(s):
-    global _scan_cursor
     exid = s["exchange"]
-    coins = CTX["get_top_coins"](exid)
-    if coins:
-        start = _scan_cursor % len(coins)
-        coins = (coins[start:] + coins[:start])[:max(1, EVAL_PER_CYCLE)]
-        _scan_cursor = (start + len(coins)) % max(1, len(CTX["get_top_coins"](exid)))
+    coins = CTX["get_top_coins"](exid)[:TOP_N]
     with LOCK:
         d = _load()
         # One global bot position lock. Any existing position blocks another BUY.
@@ -447,8 +460,7 @@ def _entry_cycle(s):
         first = warm_key not in _startup_seen
         _startup_seen.add(warm_key)
         if not a["dir"]: continue
-        entry_tf = a.get("entryTf") or s.get("timeframe") or "15m"
-        tf_ms = TF_MS.get(entry_tf, TF_MS["15m"])
+        tf_ms = TF_MS[ENTRY_TF]
         if first or _ts() - (a["m5Ts"] + tf_ms) > tf_ms:
             _bump(blocks, "lumang signal"); continue
         if not a["ready"]:
@@ -459,11 +471,9 @@ def _entry_cycle(s):
             px = float(CTX["make_exchange"](exid, tag="bot").fetch_ticker(sym).get("last") or 0)
         except Exception:
             _bump(blocks, "data error"); continue
-        why = entry_block(a, px, s)
-        if not why:
-            a["sl"] = px * (1 - a["dir"] * FIXED_SL_PCT / 100.0)  # fixed from actual fill
-        if why:
-            _bump(blocks, why); continue
+        if px <= 0:
+            _bump(blocks, "data error"); continue
+        a["sl"] = px * (1 - a["dir"] * FIXED_SL_PCT / 100.0)  # fixed from actual fill
         with LOCK:
             d = _load()
             if len(d["positions"]) >= s["max_positions"]:
@@ -489,43 +499,6 @@ def _entry_cycle(s):
             break
     BOT.update(live=0, scanned=evaluated, total=evaluated, evaluated=evaluated, opened=opened, blocks=blocks, state="holding" if opened else "scanning")
 
-def crossed_against(c, tf_ms, pos):
-    """True only if the EMAs turned against the position after entry.
-    A trade opened while the EMAs still point the other way waits for them to align first."""
-    cl = [float(x[4]) for x in c]
-    d = _dir(pos["side"])
-    diff = [(a - b) * d for a, b in zip(strategy.ema(cl, strategy.FAST), strategy.ema(cl, strategy.SLOW))]
-    if diff[-1] >= 0 or c[-1][0] + tf_ms <= pos["openedAt"]:
-        return False
-    before = [i for i, x in enumerate(c) if x[0] + tf_ms <= pos["openedAt"]]
-    return not before or max(diff[before[-1]:]) > 0
-
-
-def _exit_cross_cycle():
-    """Close on a closed entry-TF EMA cross against the position."""
-    with LOCK:
-        cand = [p for p in _load()["positions"] if p.get("source") == "bot"]
-    s = _settings(_load())
-    name = s["ema"]
-    exit_tf = s.get("exit_tf") if s.get("exit_tf") in TF_MS else (s.get("timeframe") if s.get("timeframe") in ENTRY_TFS else "15m")
-    strategy.set_ema(s["ema_fast"], s["ema_slow"])
-    for pos in cand:
-        try:
-            ex = CTX["make_exchange"](pos["exchange"], tag="bot")
-            c_exit, _ = _split(_fetch(ex, pos["symbol"], exit_tf, strategy.candle_limit()), exit_tf)
-        except Exception:
-            continue
-        if not crossed_against(c_exit, TF_MS[exit_tf], pos):
-            continue
-        with LOCK:
-            d = _load()
-            live = next((p for p in d["positions"] if p["id"] == pos["id"]), None)
-            if live:
-                px = MARKS.get((live["exchange"], live["symbol"])) or float(c_exit[-1][4])
-                _close(d, live, px, f"{exit_tf} EMA {name} cross laban sa posisyon")
-                _save(d)
-
-
 def tick():
     with LOCK:
         d = _load()
@@ -547,7 +520,6 @@ def tick():
     if s["mode"] != "bot":
         BOT["state"] = "manual"
         return
-    _exit_cross_cycle()
     _entry_cycle(s)
 
 
@@ -650,11 +622,73 @@ def reset():
         d = _load()
         n = _blank()
         n["settings"] = d.get("settings") or {}
+        n["reset_at"] = _ts()
         _save(n)
     MARKS.clear()
     EVAL.clear()
     _startup_seen.clear()
     log("info", f"Paper account reset to {START:g} USDT")
+
+
+# ------------------------------------------------------------------ browser backup / restore
+def backup():
+    """Full account copy that the dashboard keeps in the browser."""
+    with LOCK:
+        d = _load()
+    d["at"] = _ts()
+    return d
+
+
+def _check_backup(b):
+    try:
+        if not isinstance(b["sid"], str) or not isinstance(b["settings"], dict) or not isinstance(b["signals"], dict):
+            raise ValueError
+        for k in ("start", "balance", "realized", "fees", "at"):
+            b[k] = float(b[k])
+        for p in b["positions"]:
+            p["id"], p["exchange"], p["symbol"] = str(p["id"]), str(p["exchange"]), str(p["symbol"])
+            if p["side"] not in ("long", "short"):
+                raise ValueError
+            for k in ("qty", "entryPrice", "margin", "notional", "leverage", "openedAt"):
+                float(p[k]) + 0
+        for t in b["trades"]:
+            str(t["id"]), float(t["pnl"]) + 0, int(t["closedAt"])
+        if not isinstance(b["history"], list):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("Invalid backup")
+
+
+def restore(b):
+    """Bring back a browser backup after the server lost its files. Returns True if applied.
+    Ignored when the server still holds that account, or the user reset it after the backup was made."""
+    _check_backup(b)
+    with LOCK:
+        cur = _load()
+        if cur["sid"] == b["sid"] or cur.get("reset_at", 0) >= b["at"]:
+            return False
+        n = _blank()
+        n.update({k: b[k] for k in n if k in b})
+        # keep anything the bot did between the restart and this restore
+        closed = {t["id"] for t in cur["trades"]}
+        have = {t["id"] for t in n["trades"]}
+        n["trades"] = sorted(n["trades"] + [t for t in cur["trades"] if t["id"] not in have], key=lambda t: t["closedAt"])
+        n["positions"] = [p for p in n["positions"] if p["id"] not in closed]
+        n["balance"] += cur["balance"] - cur["start"]
+        n["realized"] += cur["realized"]
+        n["fees"] += cur["fees"]
+        open_symbols = {(p["exchange"], p["symbol"]) for p in n["positions"]}
+        for p in cur["positions"]:
+            if (p["exchange"], p["symbol"]) not in open_symbols:
+                n["positions"].append(p)
+            else:  # duplicate symbol: drop the newer one and refund its fee
+                n["balance"] += p.get("entryFee", 0.0)
+                n["fees"] -= p.get("entryFee", 0.0)
+        n["history"] = n["history"] + cur["history"]
+        n["signals"] = {**n["signals"], **cur["signals"]}
+        _save(n)
+    log("info", "Paper account na-restore mula sa browser backup")
+    return True
 
 
 def trades_csv():

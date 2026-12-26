@@ -198,7 +198,7 @@ def scanner_loop(exid, tf, st):
     try:
         while time.time() - st["last_req"] < SCAN_IDLE_SECONDS:
             try:
-                coins = get_top_coins(exid)
+                coins = get_top_coins(exid)[:pe.TOP_N]
                 ex = make_exchange(exid, tag="scan")
                 tf_ms = int(ex.parse_timeframe(tf)) * 1000
             except Exception as exc:
@@ -211,8 +211,9 @@ def scanner_loop(exid, tf, st):
                     break
                 try:
                     a = pe.analyze(exid, c["symbol"], full=False)  # same function the bot uses
-                    fresh = bool(a["dir"]) and time.time() * 1000 - a["m5Ts"] < max(1_800_000, (pe.TF_MS.get(a.get("entryTf") or "15m", 900_000) * 2))
-                    st["rows"][c["symbol"]] = {"status": ("READY" if a["ready"] else "BLOCKED") if fresh else "WAIT",
+                    fresh = bool(a["dir"]) and time.time() * 1000 - a["m5Ts"] < pe.TF_MS[pe.ENTRY_TF] * 2
+                    st["rows"][c["symbol"]] = {"status": a["status"] if fresh else "WAITING",
+                        "h1": a["h1"], "m5": a["m5"],
                         "live": fresh and a["ready"], "dir": a["dir"] if fresh else 0, "type": a["type"],
                         "sl": a["sl"], "tp1": a["tp1"], "why": ", ".join(a["blockers"]), "candleTs": a["m5Ts"]}
                 except Exception as exc:
@@ -363,7 +364,7 @@ class Handler(BaseHTTPRequestHandler):
             if tf not in SCAN_TFS:
                 return send(self, 400, {"error": "tf must be one of " + ", ".join(SCAN_TFS)})
             st = ensure_scanner(exid, tf)
-            coins = get_top_coins(exid)
+            coins = get_top_coins(exid)[:pe.TOP_N]
             items = []
             for c in coins:
                 row = dict(c)
@@ -396,6 +397,8 @@ class Handler(BaseHTTPRequestHandler):
             })
         if path == "/api/paper":
             return send(self, 200, pe.snapshot())
+        if path == "/api/paper/backup":
+            return send(self, 200, pe.backup())
         if path == "/api/bot":
             return send(self, 200, pe.bot_status())
         if path == "/api/bot/cascade":
@@ -442,6 +445,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/bot/settings":
             try:
                 return send(self, 200, {"ok": True, "settings": pe.update_settings(data)})
+            except ValueError as exc:
+                return send(self, 400, {"error": str(exc)})
+        if path == "/api/paper/restore":
+            try:
+                return send(self, 200, {"ok": True, "restored": pe.restore(data)})
             except ValueError as exc:
                 return send(self, 400, {"error": str(exc)})
         if path == "/api/paper/reset":
